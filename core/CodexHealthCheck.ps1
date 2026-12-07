@@ -5,7 +5,7 @@
   Diagnostic mode only. It never edits config.toml, auth.json, sessions, state
   databases or running services. The default output is a console summary.
 .PARAMETER CodexHome
-  CODEX_HOME to inspect. Defaults to $env:USERPROFILE\.codex.
+  CODEX_HOME to inspect. Defaults to CODEX_HOME, then $env:USERPROFILE\.codex.
 .PARAMETER OutputPath
   Optional path for a new report outside CODEX_HOME.
 .PARAMETER MaxHistoryFiles
@@ -16,7 +16,7 @@
 [CmdletBinding()]
 
 param(
-    [string]$CodexHome = (Join-Path $env:USERPROFILE ".codex"),
+    [string]$CodexHome = $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE ".codex" }),
     [string]$OutputPath = "",
     [int]$MaxHistoryFiles = 10,
     [switch]$NoReport
@@ -64,14 +64,10 @@ function Add-Check {
 
 function Find-CommandPath {
     param([string]$Name)
-    $where = @(& where.exe $Name 2>$null)
-    if ($where.Count -gt 0) {
-        foreach ($candidate in $where) {
-            if ($candidate -match '\.(exe|cmd|bat)$') { return $candidate }
-        }
-        return $where[0]
-    }
-    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
+    $application = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue |
+                   Select-Object -First 1
+    if ($application) { return $application.Source }
+    $cmd = Get-Command $Name -CommandType ExternalScript -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     return $null
 }
@@ -315,7 +311,7 @@ if ($doctor) {
 $configPath = Join-Path $CodexHome "config.toml"
 $configLines = @()
 if (Test-Path -LiteralPath $configPath) {
-    $configLines = Get-Content -LiteralPath $configPath -ErrorAction Stop
+    $configLines = Get-Content -LiteralPath $configPath -Encoding UTF8 -ErrorAction Stop
     $configHash = (Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash
     $backups = Get-ChildItem -LiteralPath $CodexHome -Filter "config.toml.bak*" -File -ErrorAction SilentlyContinue |
                Sort-Object LastWriteTime -Descending
@@ -330,15 +326,21 @@ if (Test-Path -LiteralPath $configPath) {
 
     $defaultProvider = Get-ConfigValue $configLines "model_provider"
     $model = Get-ConfigValue $configLines "model"
-    $catalogRel = Get-ConfigValue $configLines "model_catalog_json"
-    if ($catalogRel) {
-        $catalogPath = Join-Path $CodexHome $catalogRel
-        if (Test-Path -LiteralPath $catalogPath) {
-            Add-Check "model.catalog" "ok" "model_catalog_json resolves" @{}
+    $catalog = Join-Path $CodexHome "magpie-desktop-models.json"
+    $catalogRef = Get-ConfigValue $configLines "model_catalog_json"
+    if ($catalogRef) {
+        # Interpret the conventional Windows TOML basic-string path without
+        # following arbitrary references during the file presence check.
+        $catalogRef = $catalogRef.Replace('\\', '\').Replace('/', '\')
+        if ($catalogRef -cne "magpie-desktop-models.json" -and
+            $catalogRef -cne [System.IO.Path]::GetFullPath($catalog)) {
+            Add-Check "model.catalog" "fail" "unsupported Catalog path; use the fixed file within CODEX_HOME" @{}
+        } elseif (Test-Path -LiteralPath $catalog -PathType Leaf) {
+            Add-Check "model.catalog" "ok" "configured in-home Catalog file exists" @{}
         } else {
-            Add-Check "model.catalog" "fail" "model_catalog_json points to a missing file" @{}
+            Add-Check "model.catalog" "fail" "configured in-home Catalog file is missing" @{}
         }
-    } elseif (Test-Path -LiteralPath (Join-Path $CodexHome "magpie-desktop-models.json")) {
+    } elseif (Test-Path -LiteralPath $catalog -PathType Leaf) {
         Add-Check "model.catalog" "warning" "catalog file exists but model_catalog_json is not set" @{}
     } else {
         Add-Check "model.catalog" "ok" "no model catalog configured" @{}

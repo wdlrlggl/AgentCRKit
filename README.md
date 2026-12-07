@@ -69,8 +69,8 @@ verified backup.
 
 ## Requirements
 
-- Windows 10/11
-- Windows PowerShell 5.1 (verified). PowerShell 7 is not verified.
+- Windows 11 with Windows PowerShell 5.1 for the verified workflow. Windows 10
+  and PowerShell 7 have no Phase 0.11 acceptance run.
 - Python 3.11+ on `PATH` (`python` or `py`)
 - Codex CLI for local config validation (install separately)
 - A configured local Magpie gateway is required for model switching; OMP detection is informational
@@ -85,11 +85,18 @@ from that folder. No installer writes to `%USERPROFILE%\.codex` at rest.
 
 ```powershell
 Set-Location -LiteralPath "<extracted-AgentCRKit-folder>"
-powershell -NoProfile -ExecutionPolicy Bypass -File .\CodexHealthCheck.ps1 -NoReport
+python --version
+codex --version
+powershell.exe -NoProfile -Command '$PSVersionTable.PSVersion'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\CodexHealthCheck.ps1 -NoReport
 ```
 
-Double-click helpers: `HealthCheck.bat` (read-only), `VaultDiagnose.bat`
-(read-only), `RepairPreview.bat` (preview only).
+Double-click `QuickStart.bat` or `HealthCheck.bat` for the health check,
+`VaultDiagnose.bat` for Vault diagnosis, and `RepairPreview.bat` for the
+compatibility preview. These launchers return the diagnostic exit code after
+the pause. Install Python and Codex independently if the checks report a
+missing dependency. An empty Codex home reports setup issues until you add
+a configuration and configure credentials.
 
 ### Uninstall
 
@@ -133,11 +140,23 @@ project. By default ContextKeeper skips execution and reports that required
 tests need authorization. Use `--no-require-tests` for facts, hashes and stage
 checks without running a command.
 
-For an isolated first run, create an empty temporary Codex home. Pass its path
-with `-CodexHome` to the health check. For a populated trial, copy
-`tests/fixtures/config.toml` and `tests/fixtures/magpie-desktop-models.json`
-into that home before creating an LKG. Both fixtures are synthetic. Pass the
-same `-CodexHome` to Vault, compatibility repair and model switch commands.
+For an isolated first run, use a Windows PowerShell window dedicated to the
+trial. Set `CODEX_HOME` there so the command-line and batch launchers use the
+same directory. The explicit `-CodexHome` option takes precedence.
+
+```powershell
+$env:CODEX_HOME = Join-Path $env:TEMP ("AgentCRKit Trial " + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $env:CODEX_HOME
+.\CodexHealthCheck.ps1 -NoReport
+Copy-Item -LiteralPath .\tests\fixtures\config.toml -Destination $env:CODEX_HOME
+Copy-Item -LiteralPath .\tests\fixtures\magpie-desktop-models.json -Destination $env:CODEX_HOME
+.\CodexConfigVault.ps1 -CreateLkg
+.\CodexConfigVault.ps1 -Diagnose
+```
+
+Use the printed LKG directory in the rollback command. Keep the synthetic
+fixtures in the trial home. Close the trial window to discard its environment
+variable changes.
 
 ## Configuration example
 
@@ -193,18 +212,22 @@ Legacy standalone compatibility backups have no integrity manifest and cannot
 be restored through this entry point. Vault uses a separate verified LKG format.
 
 ModelSwitch applies `-Apply -Yes` to the Codex config for an existing local
-gateway. It checks the exact target in the Catalog and preserves unknown
-external edits. The Magpie CLI that rewrites Codex config is outside the write
-transaction. Default preview writes no files. The explicitly requested probe
-may cost money and is outside this candidate's verified model coverage.
+gateway. Preview checks the exact Catalog slug, Codex's local parser, and the
+gateway TCP connection without modifying the target files. Check
+`readyToApplyLocally` before choosing to apply. `upstreamRouteStatus` stays
+`NOT_VERIFIED` without a separate probe. `-Probe` may cost money and requires
+explicit permission.
 
 ## Backup and recovery
 
-Vault LKG uses the exact in-home Catalog name `magpie-desktop-models.json`,
-matched to the backed-up TOML, and checks the recorded Codex version and
-payload hashes. Repair can replace a stale reference without opening or
-writing to the stale path. Use a verified LKG to restore syntactically invalid
-TOML. Fault snapshots are private evidence for recovery.
+Vault accepts `magpie-desktop-models.json` or its exact absolute path directly
+inside the selected Codex home. Links, protected names and other targets are
+rejected. LKG keeps the original config bytes. Switching writes a portable
+relative reference. An LKG that contains an absolute reference stays tied to
+its original home. To migrate it, select the fixed relative basename in
+working config and create a fresh LKG for the new home. Repair can replace a
+stale reference without opening or writing to the stale path. Use a verified
+LKG to restore syntactically invalid TOML.
 
 ## Security
 

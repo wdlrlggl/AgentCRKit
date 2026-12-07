@@ -231,6 +231,24 @@ class FinalVaultSafetyTests(Base):
 
 
 class AuthorizationTests(Base):
+    def test_absolute_catalog_role_restores_exact_config_and_rejects_aliases(self):
+        original = self.config.read_bytes()
+        quoted = json.dumps(self.catalog.as_posix()).encode()
+        absolute = original.replace(b'"magpie-desktop-models.json"', quoted)
+        self.config.write_bytes(absolute)
+        result = v.create_lkg(self.home)
+        self.config.write_bytes(original)
+        v.rollback(self.home, Path(result["path"]))
+        self.assertEqual(self.config.read_bytes(), absolute)
+        self.assertTrue(v.diagnose(self.home)["catalog"]["model_match"])
+        for path in (self.home / "auth.json", self.tmp / self.catalog.name,
+                     str(self.home) + "/child/../" + self.catalog.name):
+            with self.subTest(path=path):
+                self.config.write_bytes(original.replace(b'"magpie-desktop-models.json"',
+                                                         json.dumps(str(path)).encode()))
+                with self.assertRaises(ValueError):
+                    v.create_lkg(self.home)
+
     def test_switch_preview_and_unapproved_cli_never_run_a_probe_or_write(self):
         argv = ["--home", str(self.home), "--target", "gpt"]
         before = self.config.read_bytes()

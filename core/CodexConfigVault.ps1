@@ -2,7 +2,7 @@
 # Default: diagnosis only. -Repair previews. -Repair -Apply -Yes applies.
 [CmdletBinding()]
 param(
-    [string]$CodexHome = (Join-Path $env:USERPROFILE ".codex"),
+    [string]$CodexHome = $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE ".codex" }),
     [switch]$Diagnose,
     [switch]$CreateLkg,
     [switch]$Repair,
@@ -16,7 +16,7 @@ param(
 $ErrorActionPreference = "Stop"
 $py = Get-Command python -ErrorAction SilentlyContinue
 if (-not $py) { $py = Get-Command py -ErrorAction SilentlyContinue }
-if (-not $py) { Write-Error "Python 3 not found"; exit 2 }
+if (-not $py) { [Console]::Error.WriteLine("Python 3.11+ is required on PATH"); exit 3 }
 $script = Join-Path $PSScriptRoot "config_repair_v2.py"
 $argsList = @($script, "--home", $CodexHome)
 if ($Diagnose) { $argsList += "--diagnose" }

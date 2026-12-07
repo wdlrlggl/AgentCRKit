@@ -16,7 +16,11 @@ AgentCRKit 是面向 Windows 的本地 Codex 配置诊断、备份、修复和�
 powershell -NoProfile -ExecutionPolicy Bypass -File .\CodexHealthCheck.ps1 -NoReport
 ```
 
-可先创建一个空的临时目录，再用 `-CodexHome "<临时目录>"` 运行健康检查，了解未初始化状态。要试用已有配置的诊断和恢复流程，从 `tests/fixtures/` 将合成的 `config.toml` 和 `magpie-desktop-models.json` 复制进去，后续命令都传入相同的 `-CodexHome`。默认健康检查只输出终端摘要。用 `-OutputPath` 指定 Codex home 之外的新文件可生成 JSON，分享前请检查路径及元数据。
+运行 `python --version`、`codex --version`、`$PSVersionTable.PSVersion` 核对依赖。当前验收环境为 Windows 11 和 Windows PowerShell 5.1。Windows 10 与 PowerShell 7 未做本轮验收。
+
+双击 `QuickStart.bat` 或 `HealthCheck.bat` 运行健康检查，`VaultDiagnose.bat` 运行 Vault 诊断，`RepairPreview.bat` 运行兼容修复预览。暂停结束后返回诊断退出码。
+
+可在单独的 Windows PowerShell 窗口创建空临时目录，把该路径设为 `$env:CODEX_HOME`。命令行和批处理入口共享此设置，显式传入的 `-CodexHome` 优先。先运行健康检查，再从 `tests/fixtures/` 将合成的 `config.toml` 和 `magpie-desktop-models.json` 复制进去，然后创建 LKG 并诊断。关闭试用窗口即可撤销该进程的环境变量设置。默认健康检查只输出终端摘要。用 `-OutputPath` 指定 Codex home 之外的新文件可生成 JSON，分享前请检查路径及元数据。
 
 安装不注册服务、计划任务、注册表项或 PATH。卸载时可删除解压目录，用户显式保存的备份、日志和报告需要单独处理。
 
@@ -34,17 +38,20 @@ Vault 写入前会校验预定字节、保存唯一快照并复核基线。支�
 
 `CodexCompatibilityRepair.ps1` 提供自定义 provider 的配置修复。用 `-Apply -Yes` 写入，用它返回的备份目录执行 `-RollbackBackup "<目录>" -Yes`。需要使用带完整性清单的新格式，旧版单独的 `.bak` 文件不能作为此入口的可信恢复来源。
 
+Catalog 支持 `magpie-desktop-models.json` 和同一文件在当前 Codex home 内的精确绝对路径。清单仍使用固定文件名，链接及其他目标会被拒绝。LKG 保留配置原始字节，带绝对路径的 LKG 只能在原 home 使用。需要迁移时，在工作配置中改用相对文件名并在新 home 创建 LKG。
+
 ## 模型切换、项目检查和会话交接
 
 - `SwitchModel.ps1 -Target gpt` 默认预览。加上 `-Apply -Yes` 后用已配置的本地网关修改 Codex 配置，并检查 Catalog 中的精确目标。由 AgentCRKit 写入预定配置，不调用会自行改写配置的 Magpie CLI。另加 `-Probe` 才会发出可能计费的调用。
+模型预览会核对精确 Catalog slug、Codex 本地解析与网关 TCP 连通性。查看 `readyToApplyLocally` 判断本地条件，未执行单独探针时 `upstreamRouteStatus` 为 `NOT_VERIFIED`。仅在授权后使用 `-Apply -Yes` 写入。
 - ContextKeeper 默认不会执行项目存储的 Shell 命令。先审查项目和命令，再显式传入 `--run-tests`。使用 `--no-require-tests` 可只检查事实、哈希和阶段。
 - SessionMigrator 要求在 Codex home 之外使用空输出目录。它在本地生成交接内容，使用模式匹配脱敏。对外分享前逐一人工复核。
 
 ## 验证范围
 
-当前验证使用 Windows PowerShell 5.1、Python 3.11 和 Codex CLI 0.174.0 的本地配置解析。测试统计、故障注入和平台限制见 [功能支持矩阵](docs/FEATURE_SUPPORT_MATRIX.md)。
+Phase 0.11 验证使用 Windows PowerShell 5.1、Python 3.11 和 Codex CLI 0.174.0 的本地配置解析。测试统计、故障注入和平台限制见 [功能支持矩阵](docs/FEATURE_SUPPORT_MATRIX.md)。
 
-历史记录包括 3 次受保护的 Codex 运行、1 次非交互 OMP 运行和 1 次长上下文 rollout。实时 Magpie 网关及上游路由、付费探针、256K/1M、OMP 交互式 TUI、PowerShell 7、桌面自动化和真实历史迁移均仍待当前版本验证。私人 Skills、厂商二进制和实验性 Lab 不在发行范围。
+历史记录包括 3 次受保护的 Codex 运行、1 次非交互 OMP 运行和 1 次长上下文 rollout。本地真实 Magpie 已验证 TCP 连接。上游路由、付费探针、256K/1M、OMP 交互式 TUI、PowerShell 7、桌面自动化和真实历史迁移均仍待当前版本验证。私人 Skills、厂商二进制和实验性 Lab 不在发行范围。
 
 ## 凭证和许可证
 

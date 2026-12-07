@@ -6,6 +6,16 @@ Initial public release candidate under the AgentCRKit name. Functionality is
 carried over from the project's earlier RC1.1 / RC1.2 line and re-verified in
 this repository.
 
+### Phase 0.11 product acceptance
+
+- Model preview checks the exact Catalog slug and distinguishes local readiness
+  from upstream route verification.
+- Vault and ModelSwitch accept the exact absolute path to the fixed Catalog
+  within Codex home. LKG retains original bytes and switch applies a relative path.
+- Windows batch launchers honor the selected Codex home and return the
+  diagnostic exit code after the pause. Missing optional CLI tools no longer
+  interrupt the health check.
+
 ### Phase 0.10.2 safety closure
 
 - Unified guarded writes for Vault, CompatibilityRepair and ModelSwitch.

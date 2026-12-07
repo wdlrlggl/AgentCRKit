@@ -7,7 +7,7 @@
   the installed Codex. It never touches auth, sessions, state databases,
   environment variables, or the built-in openai provider.
 .PARAMETER CodexHome
-  CODEX_HOME to repair. Defaults to $env:USERPROFILE\.codex.
+  CODEX_HOME to repair. Defaults to CODEX_HOME, then $env:USERPROFILE\.codex.
 .PARAMETER ProviderId
   Existing custom provider to use for third-party models. Defaults to magpie.
 .PARAMETER Apply
@@ -24,7 +24,7 @@
 [CmdletBinding()]
 
 param(
-    [string]$CodexHome = (Join-Path $env:USERPROFILE ".codex"),
+    [string]$CodexHome = $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE ".codex" }),
     [string]$ProviderId = "magpie",
     [switch]$Apply,
     [switch]$Yes,

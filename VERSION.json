@@ -16,5 +16,5 @@
     "SessionMigrator",
     "ContextKeeper"
   ],
-  "reviewPhase": "0.10.2"
+  "reviewPhase": "0.11"
 }

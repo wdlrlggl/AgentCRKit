@@ -108,6 +108,19 @@ def safe_manifest_name(value, home: Path) -> Path:
     return check_path(home / CATALOG_NAME)
 
 
+def config_catalog_path(value: str, home: Path) -> Path:
+    """Accept only the authorized file, as its basename or exact absolute path."""
+    target = safe_manifest_name(CATALOG_NAME, home)
+    if value == CATALOG_NAME:
+        return target
+    if not isinstance(value, str):
+        raise ValueError("catalog reference must be a non-empty string")
+    lexical = value.replace("\\", "/") if os.name == "nt" else value
+    if lexical != target.as_posix():
+        raise ValueError(f"catalog reference must be {CATALOG_NAME} or its exact path inside Codex home")
+    return target
+
+
 @dataclass
 class TxnFile:
     path: Path

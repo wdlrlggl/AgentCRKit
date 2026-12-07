@@ -82,6 +82,33 @@ class SwitchTests(unittest.TestCase):
         self.assertTrue(ms.catalog_has_model([DS, GPT], GPT))
         self.assertFalse(ms.catalog_has_model([DS], GPT))
 
+    def test_preview_requires_exact_catalog_slug_and_never_probes_model(self):
+        self.write_config()
+        catalog = self.home / ms.txn.CATALOG_NAME
+        catalog.write_text(json.dumps({"models": [{"slug": DS, "name": "nonexistent/model"}]}),
+                           encoding="utf-8")
+        baseline = {path.name: path.read_bytes() for path in self.home.iterdir()}
+        with mock.patch.object(ms, "probe_route") as probe:
+            result = ms.perform_switch(self.home, "nonexistent/model", dry_run=True)
+        probe.assert_not_called()
+        self.assertTrue(result["previewCompleted"])
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["catalogTargetVerified"])
+        self.assertFalse(result["readyToApplyLocally"])
+        self.assertEqual(result["upstreamRouteStatus"], "NOT_VERIFIED")
+        self.assertEqual(baseline, {path.name: path.read_bytes() for path in self.home.iterdir()})
+
+    def test_successful_preview_distinguishes_local_readiness_and_upstream_route(self):
+        self.write_config()
+        for reachable in (False, True):
+            with self.subTest(reachable=reachable), \
+                    mock.patch.object(ms, "gateway_listening", return_value=reachable):
+                result = ms.perform_switch(self.home, "gpt", dry_run=True, validator=valid)
+            self.assertTrue(result["ok"])
+            self.assertTrue(result["catalogTargetVerified"])
+            self.assertEqual(result["readyToApplyLocally"], reachable)
+            self.assertEqual(result["upstreamRouteStatus"], "NOT_VERIFIED")
+
     def test_normalize_adds_dropped_keys(self):
         self.write_config(provider=False, catalog=False)
         result = ms.normalize_config(self.home, "openai", DS, validator=valid)

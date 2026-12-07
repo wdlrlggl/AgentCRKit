@@ -455,7 +455,7 @@ def main(argv=None):
                "checkpoint": load(p, "checkpoint")}
     else:
         out = diagnose(p)
-    print(json.dumps(out, ensure_ascii=False, indent=2)[:6000])
+    print(json.dumps(out, indent=2)[:6000])
     return 0 if out.get("ok", out.get("status") != "FAILED") else 1
 
 

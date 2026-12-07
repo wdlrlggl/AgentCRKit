@@ -114,45 +114,34 @@ def provider_info(lines, provider):
     return {"exists": found_section, "has_base_url": has_base, "capability": cap}
 
 
-def catalog_path(home: Path, rel):
-    if not rel:
-        return None
-    p = Path(rel)
-    return p if p.is_absolute() else home / p
-
-
-def catalog_info(home: Path, lines, model=None):
-    rel = get_value(lines, "model_catalog_json")
-    path = catalog_path(home, rel)
-    info = {"configured": bool(rel), "rel": rel, "path": str(path) if path else None,
-            "exists": bool(path and path.is_file()), "valid_json": None,
-            "model_match": None, "models": None, "error": None}
-    if not path:
-        # A catalog file may exist without being referenced.
-        fallback = home / "magpie-desktop-models.json"
-        info["fallback_exists"] = fallback.is_file()
+def catalog_info(home: Path, reference, model=None):
+    info = {"configured": reference is not None, "exists": False,
+            "valid_json": None, "model_match": None, "models": None, "error": None}
+    try:
+        if reference is None:
+            fallback = txn.safe_manifest_name(txn.CATALOG_NAME, home)
+            info["fallback_exists"] = fallback.is_file()
+            return info
+        path = txn.config_catalog_path(reference, home)
+    except ValueError:
+        info["unsupportedRole"] = True
         return info
-    if not path.is_file():
+    info["exists"] = path.is_file()
+    if not info["exists"]:
         return info
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        info["valid_json"] = True
+        data = json.loads(path.read_bytes())
         models = data.get("models") if isinstance(data, dict) else None
+        info["valid_json"] = True
+        info["valid_shape"] = isinstance(models, list)
         if isinstance(models, list):
             info["models"] = len(models)
-            slugs = []
-            for m in models:
-                if isinstance(m, dict):
-                    for key in ("slug", "id", "model", "name"):
-                        if isinstance(m.get(key), str):
-                            slugs.append(m[key])
-            info["model_match"] = (model in slugs or
-                                   any(model and model in s for s in slugs)) if model else None
-        else:
-            info["model_match"] = None
-    except (OSError, json.JSONDecodeError) as exc:
+            if model:
+                info["model_match"] = any(isinstance(item, dict) and item.get("slug") == model
+                                          for item in models)
+    except (OSError, ValueError):
         info["valid_json"] = False
-        info["error"] = f"{type(exc).__name__}: {exc}"
+        info["error"] = "Could not read the file as JSON"
     return info
 
 
@@ -197,18 +186,34 @@ def doctor_config_parse(home: Path, config_text=None, catalog_src: Path | bytes 
     if isinstance(payload, str):
         payload = payload.encode("utf-8")
     reference = catalog_reference(payload)
-    if reference and reference != txn.CATALOG_NAME:
-        return {"ok": False, "reason": "unsupported catalog reference", "parse": None}
+    source = None
+    if reference is not None:
+        try:
+            source = txn.config_catalog_path(reference, home)
+        except ValueError:
+            return {"ok": False, "reason": "catalog reference is outside the authorized file role",
+                    "parse": None}
+        if reference != txn.CATALOG_NAME:
+            # Redirect only the staged config. Validate the Catalog bytes in
+            # isolation without following the live absolute reference.
+            lines, eol = split_config(payload)
+            _set_top(lines, "model_catalog_json", txn.CATALOG_NAME)
+            staged = eol.join(lines) + eol
+            expected = tomllib.loads(payload.decode("utf-8-sig"))
+            expected["model_catalog_json"] = txn.CATALOG_NAME
+            if tomllib.loads(staged) != expected:
+                raise ValueError("use a top-level relative model_catalog_json assignment")
+            payload = staged.encode("utf-8")
     with tempfile.TemporaryDirectory(prefix="codex-vault-validate-") as directory:
         temp = Path(directory)
         txn.atomic_write(temp / "config.toml", payload)
-        if reference:
+        if source is not None:
             if isinstance(catalog_src, Path):
                 catalog_src = txn.check_path(catalog_src).read_bytes()
             if catalog_src is None:
-                catalog_src = txn.read_opt(txn.safe_manifest_name(reference, home))
+                catalog_src = txn.read_opt(source)
             if catalog_src is not None:
-                txn.atomic_write(temp / reference, catalog_src)
+                txn.atomic_write(temp / txn.CATALOG_NAME, catalog_src)
         env = dict(os.environ, CODEX_HOME=str(temp))
         proc = subprocess.run([exe, "doctor", "--json"], capture_output=True, text=True,
                               timeout=120, env=env, encoding="utf-8", errors="replace")
@@ -243,7 +248,7 @@ def create_lkg(home: Path, allow_mismatch=False, *, expected=None):
     config = txn.check_path(home / "config.toml")
     cfg = config.read_bytes()
     ref = catalog_reference(cfg)
-    cat = txn.safe_manifest_name(ref, home) if ref is not None else None
+    cat = txn.config_catalog_path(ref, home) if ref is not None else None
     catalog = cat.read_bytes() if cat else None
     if catalog is not None:
         check_catalog_payload(catalog)
@@ -319,10 +324,7 @@ def diagnose(home: Path, allow_mismatch=False):
     gateway = provider in (None, "openai")
     p = provider_info(lines, provider or "")
     ref = document.get("model_catalog_json")
-    if ref is None or ref == txn.CATALOG_NAME:
-        cat = catalog_info(home, lines, model)
-    else:
-        cat = {"configured": True, "exists": False, "unsupportedRole": True}
+    cat = catalog_info(home, ref, model)
     checks.update({
         "model": model, "provider": provider,
         "mode": "gateway-openai" if gateway else "custom-provider",
@@ -347,10 +349,14 @@ def diagnose(home: Path, allow_mismatch=False):
         issues.append("model_catalog_json missing")
     if cat.get("fallback_exists") and not cat["configured"]:
         issues.append("catalog file exists but is not referenced")
-    if cat["configured"] and not cat["exists"]:
+    if cat.get("unsupportedRole"):
+        issues.append("unsupported Catalog path; use magpie-desktop-models.json within Codex home")
+    elif cat["configured"] and not cat["exists"]:
         issues.append("model catalog file missing")
     if cat.get("valid_json") is False:
         issues.append("model catalog JSON corrupt")
+    if cat.get("valid_shape") is False:
+        issues.append("model catalog has no models list")
     if cat.get("model_match") is False:
         issues.append("model catalog does not contain current model")
     lkg = find_lkg(home, allow_mismatch)
@@ -621,7 +627,7 @@ def _load_backup(backup_dir: Path, home: Path, allow_mismatch: bool, *, current=
     meta = manifest["catalog"]
     cat = None
     if ref is not None:
-        dst = txn.safe_manifest_name(ref, home)
+        dst = txn.config_catalog_path(ref, home)
         if not isinstance(meta, dict) or meta.get("name") != dst.name:
             raise ValueError("manifest catalog role differs from the backed-up config reference")
         cat = _read_backup_payload(backup_dir, dst.name, meta.get("sha256"), meta.get("size"))
@@ -690,7 +696,7 @@ def compatibility(home, provider, *, apply=False, backup=None, wait=0):
         if (ref is None) != (len(files) == 1):
             raise ValueError("compatibility backup catalog reference does not match manifest")
         if ref is not None:
-            cat = txn.safe_manifest_name(ref, home)
+            cat = txn.config_catalog_path(ref, home)
             cat_meta = files[1]
             catalog = _read_backup_payload(source, cat.name, cat_meta.get("sha256"),
                                            cat_meta.get("size"))
@@ -718,7 +724,7 @@ def compatibility(home, provider, *, apply=False, backup=None, wait=0):
         ref = catalog_reference(entry.before)
         cat_entry = None
         if ref is not None:
-            cat = txn.safe_manifest_name(ref, home)
+            cat = txn.config_catalog_path(ref, home)
             catalog = cat.read_bytes()
             check_catalog_payload(catalog)
             cat_entry = txn.TxnFile(cat, catalog)
@@ -783,7 +789,7 @@ def write_report(destination, home, text):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Codex config persistence repair V2")
-    ap.add_argument("--home", default=str(Path.home() / ".codex"))
+    ap.add_argument("--home", default=os.environ.get("CODEX_HOME") or str(Path.home() / ".codex"))
     ap.add_argument("--diagnose", action="store_true")
     ap.add_argument("--create-lkg", action="store_true")
     ap.add_argument("--repair", action="store_true")
@@ -829,14 +835,14 @@ def main(argv=None):
             report = diagnose(home, args.allow_version_mismatch)
     except Exception as exc:
         report = {"ok": False, "error": redact(f"{type(exc).__name__}: {exc}")}
-        print(json.dumps(report, ensure_ascii=False, indent=2), file=sys.stderr)
+        print(json.dumps(report, indent=2), file=sys.stderr)
         return 2
     if args.json_out:
         try:
             write_report(args.json_out, home, json.dumps(report_value(report), ensure_ascii=False, indent=2))
         except (ValueError, OSError) as exc:
             report["reportWriteError"] = str(exc)
-    print(json.dumps(report_value(report), ensure_ascii=False, indent=2))
+    print(json.dumps(report_value(report), indent=2))
     if report.get("reportWriteError"):
         return 2
     return 0 if report.get("ok", True) else 1

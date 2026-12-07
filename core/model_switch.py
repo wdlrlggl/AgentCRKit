@@ -85,19 +85,13 @@ def served_for_model(model: str) -> str:
 def catalog_models(path: Path | bytes) -> list[str]:
     try:
         data = json.loads(path if isinstance(path, bytes) else txn.check_path(path).read_bytes())
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise SwitchError(f"model catalog unreadable: {type(exc).__name__}: {exc}")
     models = data.get("models") if isinstance(data, dict) else None
     if not isinstance(models, list) or not models:
         raise SwitchError("model catalog has no models list")
-    slugs = []
-    for item in models:
-        if not isinstance(item, dict):
-            continue
-        for key in ("slug", "id", "model", "name"):
-            value = item.get(key)
-            if isinstance(value, str):
-                slugs.append(value)
+    slugs = [item["slug"] for item in models
+             if isinstance(item, dict) and isinstance(item.get("slug"), str)]
     if not slugs:
         raise SwitchError("model catalog has no model identifiers")
     return slugs
@@ -141,13 +135,16 @@ def build_switch(home, entries, provider, model):
         raise SwitchError("select a model and a supported provider")
     ref = vault.catalog_reference(config.before)
     if ref is not None:
-        txn.safe_manifest_name(ref, home)
+        txn.config_catalog_path(ref, home)
     changes = []
     for key, value in (("model", model), ("model_provider", provider),
                        ("model_catalog_json", txn.CATALOG_NAME)):
         if vault.get_value(lines, key) != value:
             vault._set_top(lines, key, value)
-            changes.append("add model_catalog_json" if key == "model_catalog_json" else f"set {key}")
+            if key == "model_catalog_json":
+                changes.append("use relative model_catalog_json" if ref else "add model_catalog_json")
+            else:
+                changes.append(f"set {key}")
     if provider == "magpie":
         ensure_unsupported_capability(lines, provider, changes)
     text = eol.join(lines) + eol
@@ -164,7 +161,7 @@ def build_switch(home, entries, provider, model):
             if cat_payload is not None:
                 break
         if cat_payload is None or cat_payload == catalog.before:
-            raise SwitchError("model catalog is missing or invalid and no verified LKG catalog is available")
+            raise SwitchError("model Catalog is missing or invalid and no verified LKG Catalog is available; run Vault diagnosis")
         slugs = catalog_models(cat_payload)
         changes.append(f"restore {txn.CATALOG_NAME} from LKG")
     if not catalog_has_model(slugs, model):
@@ -390,6 +387,55 @@ def append_ledger(home: Path, record: dict) -> str:
     return str(path)
 
 
+def gateway_endpoint(proposed, provider):
+    gateway = (proposed.get("openai_base_url") if provider == "openai"
+               else proposed["model_providers"][provider].get("base_url"))
+    try:
+        route = urlsplit(gateway or "")
+        if (route.scheme == "http" and route.hostname in ("127.0.0.1", "localhost")
+                and route.username is None and route.password is None
+                and not route.query and not route.fragment and route.port):
+            return route.hostname, route.port
+    except (ValueError, TypeError):
+        pass
+    raise SwitchError("configure a local Magpie HTTP gateway with an explicit port before switching")
+
+
+def preview_switch(home, model, provider, validator=None):
+    report = {"ok": False, "previewCompleted": True, "dryRun": True, "target": model,
+              "plannedProvider": provider, "catalogTargetVerified": False,
+              "localConfigValidated": False, "gatewayReachable": None,
+              "readyToApplyLocally": False, "upstreamRouteStatus": "NOT_VERIFIED", "probe": False}
+    try:
+        entries = switch_entries(home)
+        before = tomllib.loads(entries[1].before.decode("utf-8-sig"))
+        report.update(currentModel=before.get("model"),
+                      currentProvider=before.get("model_provider", "openai"))
+        text, catalog, changes, _, proposed = build_switch(home, entries, provider, model)
+    except FileNotFoundError:
+        return dict(report, error="config.toml is missing; run the health check first")
+    except (ValueError, OSError, SwitchError) as exc:
+        return dict(report, error=str(exc))
+    report.update(ok=True, catalogTargetVerified=True, changes=changes)
+    issues = []
+    try:
+        gateway = gateway_endpoint(proposed, provider)
+        report["gatewayReachable"] = gateway_listening(*gateway)
+        if not report["gatewayReachable"]:
+            issues.append("configured local Magpie gateway is not listening")
+    except SwitchError as exc:
+        issues.append(str(exc))
+    try:
+        parsed = (validator or vault.doctor_config_parse)(home, text, catalog)
+        report["localConfigValidated"] = parsed.get("ok") is True
+        if not report["localConfigValidated"]:
+            issues.append(parsed.get("reason") or "installed Codex rejected the proposed configuration")
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        issues.append(f"local Codex validation could not finish: {type(exc).__name__}")
+    report.update(readyToApplyLocally=not issues, issues=issues)
+    return report
+
+
 def perform_switch(home: Path, target: str, provider_mode: str = "auto", probe: bool = False,
                    dry_run: bool = False, runner=None, validator=None) -> dict:
     model = resolve_target(target)
@@ -398,25 +444,12 @@ def perform_switch(home: Path, target: str, provider_mode: str = "auto", probe: 
     if provider_mode not in PROVIDER_MODES:
         raise SwitchError(f"provider mode must be one of {PROVIDER_MODES}")
     provider = "openai" if provider_mode in ("auto", "openai") else "magpie"
+    if dry_run:
+        return preview_switch(home, model, provider, validator)
     entries = switch_entries(home)
     catalog, config = entries
-    before = tomllib.loads(config.before.decode("utf-8-sig"))
-    if dry_run:
-        return {"ok": True, "dryRun": True, "target": model,
-                "currentModel": before.get("model"),
-                "currentProvider": before.get("model_provider", "openai"),
-                "plannedProvider": provider, "probe": False}
     _, _, _, _, proposed = build_switch(home, entries, provider, model)
-    if provider == "openai":
-        gateway = proposed.get("openai_base_url")
-    else:
-        gateway = proposed["model_providers"][provider].get("base_url")
-    route = urlsplit(gateway or "")
-    if (route.scheme != "http" or route.hostname not in ("127.0.0.1", "localhost")
-            or route.username is not None or route.password is not None
-            or route.query or route.fragment or route.port is None):
-        raise SwitchError("configure the local Magpie HTTP gateway with an explicit port before switching")
-    if not gateway_listening(route.hostname, route.port):
+    if not gateway_listening(*gateway_endpoint(proposed, provider)):
         raise SwitchError("configured local Magpie gateway is not listening")
 
     before_threads = thread_snapshot(home)
@@ -442,6 +475,7 @@ def perform_switch(home: Path, target: str, provider_mode: str = "auto", probe: 
             "configParse": normalized["parse"], "catalogSha256": txn.sha_file(catalog.path),
             "threadMigrations": thread_migrations(before_threads, thread_snapshot(home)),
             "lkg": lkg, "probe": probe_result,
+            "upstreamRouteStatus": "VERIFIED" if probe_result else "NOT_VERIFIED",
         })
         record["ledger"] = append_ledger(home, record)
         return record
@@ -477,7 +511,7 @@ def perform_switch(home: Path, target: str, provider_mode: str = "auto", probe: 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="AgentCRKit guarded Codex model switch")
     ap.add_argument("--target", required=True, help="gpt, deepseek, or provider/model")
-    ap.add_argument("--home", default=str(Path.home() / ".codex"))
+    ap.add_argument("--home", default=os.environ.get("CODEX_HOME") or str(Path.home() / ".codex"))
     ap.add_argument("--provider", choices=PROVIDER_MODES, default="auto")
     ap.add_argument("--probe", action="store_true", help="make one small real call and verify the route")
     ap.add_argument("--apply", action="store_true")
@@ -501,7 +535,7 @@ def main(argv=None) -> int:
                                json.dumps(vault.report_value(report), ensure_ascii=False, indent=2))
         except (ValueError, OSError) as exc:
             report["reportWriteError"] = str(exc)
-    print(json.dumps(vault.report_value(report), ensure_ascii=False, indent=2))
+    print(json.dumps(vault.report_value(report), indent=2))
     return 0 if report.get("ok") and not report.get("reportWriteError") else 2
 
 

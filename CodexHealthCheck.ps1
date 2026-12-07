@@ -1,5 +1,5 @@
 param(
-  [string]$CodexHome = (Join-Path $env:USERPROFILE ".codex"),
+  [string]$CodexHome = $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE ".codex" }),
   [string]$OutputPath = "",
   [int]$MaxHistoryFiles = 30,
   [switch]$NoReport
