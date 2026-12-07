@@ -14,7 +14,8 @@ are configured.
 > named in this repository. Product names are used only to describe compatibility.
 
 > **Status: v0.1.0-rc.1 — release candidate, human review required.** MIT
-> licensed. See [License status](#license-status).
+> licensed. Live model route qualification is blocked pending hard budget controls.
+> See [License status](#license-status).
 
 Created and maintained by [Dingling Wu](https://github.com/wdlrlggl).
 

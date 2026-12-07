@@ -4,7 +4,7 @@
 
 *Protect. Repair. Recover.*
 
-AgentCRKit 是面向 Windows 的本地 Codex 配置诊断、备份、修复和回滚工具，也可为已配置的本地网关选择模型。当前版本为 `v0.1.0-rc.1`，采用 MIT 许可证，仍待独立复核和人工审批。
+AgentCRKit 是面向 Windows 的本地 Codex 配置诊断、备份、修复和回滚工具，也可为已配置的本地网关选择模型。当前版本为 `v0.1.0-rc.1`，采用 MIT 许可证。Phase 0.12 已完成本地与 Windows 产品验收，真实 GPT／DeepSeek 路由验证因预算控制无法证明而阻断，仍待进一步验证及人工审批。
 
 本项目由 [Dingling Wu](https://github.com/wdlrlggl) 维护，与 OpenAI、Magpie、OMP 及其他产品厂商无隶属关系。
 
@@ -51,7 +51,7 @@ Catalog 支持 `magpie-desktop-models.json` 和同一文件在当前 Codex home 
 
 Phase 0.12 验证使用 Windows PowerShell 5.1、Python 3.11 和 Codex CLI 0.174.0 的本地配置解析。测试统计、故障注入和平台限制见 [功能支持矩阵](docs/FEATURE_SUPPORT_MATRIX.md)。
 
-历史记录包括 3 次受保护的 Codex 运行、1 次非交互 OMP 运行和 1 次长上下文 rollout。本地真实 Magpie 已通过只读环回健康检查。上游路由、付费探针、256K/1M、OMP 交互式 TUI、PowerShell 7、桌面自动化和真实历史迁移均仍待当前版本验证。私人 Skills、厂商二进制和实验性 Lab 不在发行范围。
+历史记录包括 3 次受保护的 Codex 运行、1 次非交互 OMP 运行和 1 次长上下文 rollout。本地真实 Magpie 已通过只读环回健康检查。真实 GPT／DeepSeek 响应和上游路由、256K/1M、OMP 交互式 TUI、PowerShell 7、桌面自动化和真实历史迁移均仍待当前版本验证。`-Probe` 在配置写入或网络请求前返回 `BLOCKED`，因为真实请求和费用上限尚未建立。私人 Skills、厂商二进制和实验性 Lab 不在发行范围。
 
 ## 凭证和许可证
 
