@@ -78,6 +78,49 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(ms.served_for_model(GPT), "gpt-6.2-sol")
         self.assertIsNone(ms.provider_for_model("bare-model"))
 
+    def test_probe_requires_exact_correlated_gateway_evidence(self):
+        now = time.time()
+        row = {"agent": "codex", "session": "example-session", "rid": "example-request",
+               "t": datetime.fromtimestamp(now, timezone.utc).isoformat(), "status": 200,
+               "provider": "codex", "model": GPT, "served": GPT}
+
+        def verify(record, response_ok=True):
+            return ms.probe_route(GPT, response_ok=response_ok, session_id="example-session",
+                                  request_id="example-request", started=now - 1, usage=record)
+
+        positive = verify(row)
+        self.assertTrue(positive["routeVerified"])
+        self.assertEqual(positive["requestedModel"], GPT)
+        self.assertEqual(positive["reportedModel"], GPT)
+        self.assertEqual(positive["gateway"], "Magpie")
+        self.assertEqual(verify(row, response_ok=False)["status"], "FAILED")
+
+        cases = ({"served": GPT + "-other"}, {"served": "prefix/" + GPT},
+                 {"served": "codex/gpt-6.2"}, {"served": "gpt-6.2-sol"}, {"served": None},
+                 {"provider": "commandcode"}, {"session": "another-session"}, {"rid": None},
+                 {"rid": "another-request"}, {"status": 429}, {"t": "2000-01-01T00:00:00Z"})
+        for override in cases:
+            with self.subTest(override=override):
+                result = verify(dict(row, **override))
+                self.assertTrue(result["responseVerified"])
+                self.assertFalse(result["routeVerified"])
+                self.assertEqual(result["status"], "RESPONSE_VERIFIED_ROUTE_UNVERIFIED")
+
+    def test_authorized_probe_without_hard_budget_blocks_before_apply(self):
+        self.write_config()
+        baseline = {path.name: path.read_bytes() for path in self.home.iterdir()}
+        with mock.patch.object(ms, "gateway_listening") as gateway, \
+                mock.patch.object(ms.subprocess, "run") as launch, \
+                mock.patch.object(ms, "normalize_config") as apply:
+            result = ms.perform_switch(self.home, "gpt", probe=True)
+        gateway.assert_not_called()
+        launch.assert_not_called()
+        apply.assert_not_called()
+        self.assertEqual(result["upstreamRouteStatus"], "BLOCKED")
+        self.assertFalse(result["modelRequestSent"])
+        self.assertFalse(result["configApplied"])
+        self.assertEqual(baseline, {path.name: path.read_bytes() for path in self.home.iterdir()})
+
     def test_catalog_model_match(self):
         self.assertTrue(ms.catalog_has_model([DS, GPT], GPT))
         self.assertFalse(ms.catalog_has_model([DS], GPT))

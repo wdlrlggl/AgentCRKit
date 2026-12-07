@@ -402,5 +402,11 @@ class PowerShellSafetyTests(unittest.TestCase):
         for args in (("-Apply",), ("-Probe", "-Yes")):
             result = self.command("-Target", "gpt", *args, script="SwitchModel.ps1")
             self.assertNotEqual(result.returncode, 0)
+        result = self.command("-Target", "gpt", "-Probe", "-Apply", "-Yes", script="SwitchModel.ps1")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["upstreamRouteStatus"], "BLOCKED")
+        self.assertFalse(report["modelRequestSent"])
+        self.assertFalse(report["configApplied"])
         self.assertEqual(self.config.read_bytes(), before)
         self.assertFalse((self.home / "model-switch-ledger.jsonl").exists())

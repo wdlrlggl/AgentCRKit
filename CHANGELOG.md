@@ -6,6 +6,15 @@ Initial public release candidate under the AgentCRKit name. Functionality is
 carried over from the project's earlier RC1.1 / RC1.2 line and re-verified in
 this repository.
 
+### Phase 0.12 route qualification
+
+- Compare exact reported model and provider identities in correlated gateway evidence.
+  A successful response leaves the route unverified when evidence is missing or differs.
+- Block the paid Probe entry before configuration writes or network calls while
+  verified upstream request and cost bounds are unavailable.
+- Verified local model configuration workflows and the real Magpie health check.
+  GPT and DeepSeek upstream responses remain unverified.
+
 ### Phase 0.11 product acceptance
 
 - Model preview checks the exact Catalog slug and distinguishes local readiness

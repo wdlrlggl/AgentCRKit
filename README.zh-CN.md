@@ -42,16 +42,16 @@ Catalog 支持 `magpie-desktop-models.json` 和同一文件在当前 Codex home 
 
 ## 模型切换、项目检查和会话交接
 
-- `SwitchModel.ps1 -Target gpt` 默认预览。加上 `-Apply -Yes` 后用已配置的本地网关修改 Codex 配置，并检查 Catalog 中的精确目标。由 AgentCRKit 写入预定配置，不调用会自行改写配置的 Magpie CLI。另加 `-Probe` 才会发出可能计费的调用。
-模型预览会核对精确 Catalog slug、Codex 本地解析与网关 TCP 连通性。查看 `readyToApplyLocally` 判断本地条件，未执行单独探针时 `upstreamRouteStatus` 为 `NOT_VERIFIED`。仅在授权后使用 `-Apply -Yes` 写入。
+- `SwitchModel.ps1 -Target gpt` 默认预览。加上 `-Apply -Yes` 后用已配置的本地网关修改 Codex 配置，并检查 Catalog 中的精确目标。由 AgentCRKit 写入预定配置，不调用会自行改写配置的 Magpie CLI。当前 `-Probe` 因缺少可核实的上游请求和费用上限，在应用配置或发出请求前返回 `BLOCKED`。
+模型预览会核对精确 Catalog slug、Codex 本地解析与网关 TCP 连通性。查看 `readyToApplyLocally` 判断本地条件，未验收到真实上游响应时，配置切换的 `upstreamRouteStatus` 为 `NOT_VERIFIED`。仅在授权后使用 `-Apply -Yes` 写入。
 - ContextKeeper 默认不会执行项目存储的 Shell 命令。先审查项目和命令，再显式传入 `--run-tests`。使用 `--no-require-tests` 可只检查事实、哈希和阶段。
 - SessionMigrator 要求在 Codex home 之外使用空输出目录。它在本地生成交接内容，使用模式匹配脱敏。对外分享前逐一人工复核。
 
 ## 验证范围
 
-Phase 0.11 验证使用 Windows PowerShell 5.1、Python 3.11 和 Codex CLI 0.174.0 的本地配置解析。测试统计、故障注入和平台限制见 [功能支持矩阵](docs/FEATURE_SUPPORT_MATRIX.md)。
+Phase 0.12 验证使用 Windows PowerShell 5.1、Python 3.11 和 Codex CLI 0.174.0 的本地配置解析。测试统计、故障注入和平台限制见 [功能支持矩阵](docs/FEATURE_SUPPORT_MATRIX.md)。
 
-历史记录包括 3 次受保护的 Codex 运行、1 次非交互 OMP 运行和 1 次长上下文 rollout。本地真实 Magpie 已验证 TCP 连接。上游路由、付费探针、256K/1M、OMP 交互式 TUI、PowerShell 7、桌面自动化和真实历史迁移均仍待当前版本验证。私人 Skills、厂商二进制和实验性 Lab 不在发行范围。
+历史记录包括 3 次受保护的 Codex 运行、1 次非交互 OMP 运行和 1 次长上下文 rollout。本地真实 Magpie 已通过只读环回健康检查。上游路由、付费探针、256K/1M、OMP 交互式 TUI、PowerShell 7、桌面自动化和真实历史迁移均仍待当前版本验证。私人 Skills、厂商二进制和实验性 Lab 不在发行范围。
 
 ## 凭证和许可证
 

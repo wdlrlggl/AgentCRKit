@@ -1,8 +1,9 @@
 # Security Policy
 
 AgentCRKit diagnoses local Codex state. Applying a change requires `-Apply -Yes`.
-Rollback requires `-Yes`. A probe needs the separate `-Probe` flag along with
-apply authorization and may make a billable model call. ContextKeeper runs a
+Rollback requires `-Yes`. `-Probe` requires separate opt-in and returns
+`BLOCKED` before changing configuration or sending a request. The current
+transport has no verified upstream request and cost limits. ContextKeeper runs a
 project's saved shell command only with `--run-tests`. Review the command and
 use that option only in a project you trust.
 

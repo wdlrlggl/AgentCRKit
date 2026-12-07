@@ -2,10 +2,10 @@
 .SYNOPSIS
   Guarded GPT / DeepSeek model switch through Magpie.
 .DESCRIPTION
-  Selects the Codex model for the local Magpie gateway and validates
-  the config, and (with -Probe) verifies the real upstream route with one small
-  paid call. Default mode is a preview that writes nothing; pass -Apply -Yes to
-  change config.toml. -Probe requires explicit -Probe together with -Apply -Yes.
+  Selects the Codex model for the local Magpie gateway and validates the config.
+  Default mode previews; pass -Apply -Yes to change config.toml.
+  -Probe requires -Apply -Yes and currently returns BLOCKED before applying
+  until upstream request and cost limits can be enforced.
 #>
 [CmdletBinding()]
 param(

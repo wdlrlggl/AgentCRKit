@@ -12,7 +12,6 @@ import socket
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 import tomllib
 from datetime import datetime, timezone
@@ -25,8 +24,6 @@ import patch_txn as txn  # noqa: E402
 
 TOOL = "AgentCRKit-ModelSwitch"
 VERSION = "1.1.0"
-PROBE_TEXT = "AGENTCRKIT-SWITCH-PROBE-OK"
-PROBE_PROMPT = f"Reply with exactly {PROBE_TEXT} and nothing else. Do not run commands."
 DEFAULT_CATALOG = "magpie-desktop-models.json"
 PROVIDER_MODES = ("auto", "openai", "magpie")
 
@@ -319,59 +316,44 @@ def find_usage(session_id: str | None, since: float, timeout: float = 8.0) -> di
         time.sleep(0.25)
 
 
-def probe_route(home: Path, model: str, timeout: int = 180) -> dict:
-    codex = shutil.which("codex")
-    if not codex:
-        return {"ok": False, "reason": "codex CLI not found"}
-    temp = Path(tempfile.mkdtemp(prefix="agentcrkit-switch-probe-"))
-    out = temp / "last.txt"
-    started = time.time()
-    cmd = [codex, "exec", "--ephemeral", "--sandbox", "read-only", "--model", model, "-C", str(temp), "--skip-git-repo-check", "--json",
-           "-c", "model_reasoning_effort=low", "-c", "approval_policy=never",
-           "-o", str(out), PROBE_PROMPT]
-    try:
-        env = dict(os.environ, CODEX_HOME=str(home.absolute()))
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                              encoding="utf-8", errors="replace", env=env)
-        last = out.read_text(encoding="utf-8").strip() if out.is_file() else ""
-        session_id = None
-        for line in (proc.stdout or "").splitlines():
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if event.get("type") == "thread.started":
-                session_id = event.get("thread_id")
-                break
-        usage = find_usage(session_id, started)
-        expected = provider_for_model(model)
-        served = served_for_model(model)
-        actual_provider = usage.get("provider") if usage else None
-        actual_model = (usage.get("served") or usage.get("model")) if usage else None
-        reasons = []
-        if not session_id:
-            reasons.append("probe did not report a session id")
-        if not usage:
-            reasons.append("no matching codex usage record after probe start")
-        if usage and usage.get("status") != 200:
-            reasons.append(f"usage status {usage.get('status')!r}")
-        if usage and not actual_model:
-            reasons.append("usage record has no model")
-        if expected and actual_provider != expected:
-            reasons.append(f"provider {actual_provider!r} != {expected!r}")
-        if actual_model and not (served in actual_model or actual_model in served):
-            reasons.append(f"model {actual_model!r} != {served!r}")
-        route_ok = bool(session_id and usage and not reasons)
-        return {
-            "ok": proc.returncode == 0 and last == PROBE_TEXT and route_ok,
-            "exit": proc.returncode,
-            "expectedProvider": expected, "actualProvider": actual_provider,
-            "expectedModel": served, "actualModel": actual_model,
-            "status": usage.get("status") if usage else None,
-            "routeVerified": route_ok, "failureReason": "; ".join(reasons) or None,
-        }
-    finally:
-        shutil.rmtree(temp, ignore_errors=True)
+def probe_route(model: str, *, response_ok: bool | None = None,
+                session_id: str | None = None, request_id: str | None = None,
+                started: float | None = None, usage: dict | None = None) -> dict:
+    """Classify trusted gateway evidence from a bounded request, without sending one.
+
+    The shipped CLI supplies no evidence because it has no transport with
+    verified upstream request and cost limits. A future bounded transport
+    must get request/session identifiers and the served model from trusted
+    response metadata or a gateway-generated record, never model text.
+    """
+    expected_provider = provider_for_model(model)
+    report = {
+        "ok": False, "requestedModel": model, "reportedModel": None,
+        "expectedProvider": expected_provider, "reportedProvider": None,
+        "gateway": "Magpie", "responseVerified": response_ok is True,
+        "routeVerified": False,
+    }
+    if response_ok is None:
+        return dict(report, status="BLOCKED", reason="No verified upstream request and cost limits")
+    if not response_ok:
+        return dict(report, status="FAILED", reason="Verified response was not successful")
+    observed_at = usage_timestamp(usage) if usage else None
+    if (not session_id or not request_id or started is None or observed_at is None
+            or observed_at < started or usage.get("agent") != "codex"
+            or usage.get("session") != session_id or usage.get("rid") != request_id
+            or usage.get("status") != 200):
+        return dict(report, status="RESPONSE_VERIFIED_ROUTE_UNVERIFIED",
+                    reason="No successful gateway record matched the request and session")
+    # 'model' can identify the requested route. Only 'served' identifies the
+    # vendor-reported model. This release has no verified upstream aliases.
+    provider = usage.get("provider")
+    served = usage.get("served")
+    report.update(reportedProvider=provider if isinstance(provider, str) else None,
+                  reportedModel=served if isinstance(served, str) else None)
+    if not expected_provider or provider != expected_provider or served != model:
+        return dict(report, status="RESPONSE_VERIFIED_ROUTE_UNVERIFIED",
+                    reason="Gateway provider or reported model did not exactly match the request")
+    return dict(report, ok=True, status="REAL_MODEL_VERIFIED", routeVerified=True)
 
 
 def ensure_lkg(home: Path, entries) -> str:
@@ -444,6 +426,11 @@ def perform_switch(home: Path, target: str, provider_mode: str = "auto", probe: 
     if provider_mode not in PROVIDER_MODES:
         raise SwitchError(f"provider mode must be one of {PROVIDER_MODES}")
     provider = "openai" if provider_mode in ("auto", "openai") else "magpie"
+    if probe:
+        evidence = probe_route(model)
+        return {"ok": False, "error": evidence["reason"], "probe": evidence,
+                "upstreamRouteStatus": evidence["status"], "configApplied": False,
+                "modelRequestSent": False}
     if dry_run:
         return preview_switch(home, model, provider, validator)
     entries = switch_entries(home)
@@ -463,9 +450,6 @@ def perform_switch(home: Path, target: str, provider_mode: str = "auto", probe: 
         for entry in entries:
             entry.check()
         normalized = normalize_config(home, provider, model, validator=validator, entries=entries)
-        probe_result = probe_route(home, model) if probe else None
-        if probe_result is not None and not probe_result["ok"]:
-            raise SwitchError("route probe failed")
         lkg = ensure_lkg(home, entries)
         for entry in entries:
             entry.check()
@@ -474,8 +458,8 @@ def perform_switch(home: Path, target: str, provider_mode: str = "auto", probe: 
             "modelAfter": model, "providerAfter": provider, "changes": normalized["changes"],
             "configParse": normalized["parse"], "catalogSha256": txn.sha_file(catalog.path),
             "threadMigrations": thread_migrations(before_threads, thread_snapshot(home)),
-            "lkg": lkg, "probe": probe_result,
-            "upstreamRouteStatus": "VERIFIED" if probe_result else "NOT_VERIFIED",
+            "lkg": lkg, "probe": None,
+            "upstreamRouteStatus": "NOT_VERIFIED",
         })
         record["ledger"] = append_ledger(home, record)
         return record
@@ -513,7 +497,7 @@ def main(argv=None) -> int:
     ap.add_argument("--target", required=True, help="gpt, deepseek, or provider/model")
     ap.add_argument("--home", default=os.environ.get("CODEX_HOME") or str(Path.home() / ".codex"))
     ap.add_argument("--provider", choices=PROVIDER_MODES, default="auto")
-    ap.add_argument("--probe", action="store_true", help="make one small real call and verify the route")
+    ap.add_argument("--probe", action="store_true", help="request upstream verification (blocked until a bounded transport is available)")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--yes", action="store_true")
     ap.add_argument("--dry-run", action="store_true")

@@ -25,9 +25,10 @@ using Codex CLI 0.174.0 for local configuration parsing. See the [support matrix
 for test counts, fault injection, and host limits.
 
 Historical evidence includes three protected Codex runs, one non-interactive OMP
-run and a single long-context rollout. Live Magpie or upstream routing, paid
-probes, 256K/1M context, OMP interactive TUI, PowerShell 7, desktop automation,
-and real history migration remain unverified for this candidate. Private Skills,
+run and a single long-context rollout. A real local Magpie process passed its
+loopback health check. Upstream model responses and routing, 256K/1M context,
+OMP interactive TUI, PowerShell 7, desktop automation, and real history migration
+remain unverified. Private Skills,
 vendor binaries and the experimental Lab are outside this release.
 
 ## Why it exists
@@ -63,14 +64,14 @@ verified backup.
 | `CodexHealthCheck.ps1` | Diagnostics for config, catalog, compaction, history and error classes | Optional JSON report |
 | `CodexCompatibilityRepair.ps1` | Preview, apply or roll back the provider compaction fix | Apply with `-Apply -Yes`, rollback with `-Yes` |
 | `CodexConfigVault.ps1` | Catalog recovery, verified LKG backups, atomic writes and rollback | Explicit backup, apply or rollback |
-| `SwitchModel.ps1` | Selects an exact Catalog model for the local gateway; optional route probe | Apply with `-Apply -Yes`; separately add `-Probe` to call a model |
+| `SwitchModel.ps1` | Selects an exact Catalog model for the local gateway | Apply with `-Apply -Yes`. The `-Probe` flag returns `BLOCKED` while upstream budgets cannot be enforced. |
 | `ContextKeeper.ps1` | Persistent facts, stage gates, checkpoints, resume, handoff | Project directory |
 | `SessionMigrator.ps1` | Local handoff extraction with heuristic redaction | Output folder |
 
 ## Requirements
 
 - Windows 11 with Windows PowerShell 5.1 for the verified workflow. Windows 10
-  and PowerShell 7 have no Phase 0.11 acceptance run.
+  and PowerShell 7 have no Phase 0.12 acceptance run.
 - Python 3.11+ on `PATH` (`python` or `py`)
 - Codex CLI for local config validation (install separately)
 - A configured local Magpie gateway is required for model switching; OMP detection is informational
@@ -214,9 +215,10 @@ be restored through this entry point. Vault uses a separate verified LKG format.
 ModelSwitch applies `-Apply -Yes` to the Codex config for an existing local
 gateway. Preview checks the exact Catalog slug, Codex's local parser, and the
 gateway TCP connection without modifying the target files. Check
-`readyToApplyLocally` before choosing to apply. `upstreamRouteStatus` stays
-`NOT_VERIFIED` without a separate probe. `-Probe` may cost money and requires
-explicit permission.
+`readyToApplyLocally` before choosing to apply. A local switch reports
+`upstreamRouteStatus: NOT_VERIFIED`. The current `-Probe` entry returns
+`BLOCKED` before applying or sending a request because actual upstream request
+and cost bounds have yet to be verified.
 
 ## Backup and recovery
 
