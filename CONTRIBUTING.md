@@ -22,8 +22,9 @@ python -m unittest discover -s tests -v
 ```
 
 The suite uses only the Python standard library and creates its own temporary
-`CODEX_HOME`. Real model calls are opt-in via `AGENTCRKIT_REAL_CALLS=1` and should
-not be needed for normal contributions.
+`CODEX_HOME`. The retained historical live-call scripts are disabled. A new
+live integration test must use an isolated credential, verify actual upstream
+request/cost bounds, and require separate owner consent before it is added.
 
 ## Pull requests
 

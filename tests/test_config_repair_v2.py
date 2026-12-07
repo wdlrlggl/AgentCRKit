@@ -1,17 +1,18 @@
 """Fault-injection tests for CodexConfigVault V2 (T01-T14).
 
-T15 (real third-party call) and T12 (real OpenAI call) are opt-in via
-AGENTCRKIT_REAL_CALLS=1; the non-network invariants are tested here.
+T15 and T12 are retained only as disabled historical call scripts. They copy
+the developer's live auth file and do not enforce an upstream request ceiling.
+No current suite, including a real integration test, may run them.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
 import sys
 import tempfile
+import os
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -202,8 +203,7 @@ class VaultTests(unittest.TestCase):
         names = [p.name for p in Path(self.lkg["path"]).iterdir()]
         self.assertNotIn("auth.json", names)
 
-    @unittest.skipUnless(os.environ.get("AGENTCRKIT_REAL_CALLS") == "1",
-                         "set AGENTCRKIT_REAL_CALLS=1 for real calls")
+    @unittest.skip("Historical call script lacks a verified request and cost ceiling")
     def test_t15_real_third_party_call(self):
         shutil.copy2(LIVE / "auth.json", self.home / "auth.json")
         r = v.apply_repair(self.home)
@@ -219,8 +219,7 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr[-500:])
         self.assertIn("VAULT_T15_OK", proc.stdout)
 
-    @unittest.skipUnless(os.environ.get("AGENTCRKIT_REAL_CALLS") == "1",
-                         "set AGENTCRKIT_REAL_CALLS=1 for real calls")
+    @unittest.skip("Historical call script lacks a verified request and cost ceiling")
     def test_t12_real_openai_call(self):
         shutil.copy2(LIVE / "auth.json", self.home / "auth.json")
         env = dict(os.environ)
