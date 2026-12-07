@@ -21,7 +21,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "core"))
 import config_repair_v2 as v  # noqa: E402
 
-LIVE = Path.home() / ".codex"
 FIXTURES = HERE / "fixtures"
 
 
@@ -203,36 +202,18 @@ class VaultTests(unittest.TestCase):
         names = [p.name for p in Path(self.lkg["path"]).iterdir()]
         self.assertNotIn("auth.json", names)
 
-    @unittest.skip("Historical call script lacks a verified request and cost ceiling")
-    def test_t15_real_third_party_call(self):
-        shutil.copy2(LIVE / "auth.json", self.home / "auth.json")
-        r = v.apply_repair(self.home)
-        self.assertTrue(r["ok"])
-        env = dict(os.environ)
-        env["CODEX_HOME"] = str(self.home)
-        codex = shutil.which("codex") or "codex"
-        proc = __import__("subprocess").run(
-            [codex, "exec", "--ephemeral", "--skip-git-repo-check",
-             "Reply with exactly VAULT_T15_OK"],
-            capture_output=True, text=True, timeout=300, env=env,
-            encoding="utf-8", errors="replace")
-        self.assertEqual(proc.returncode, 0, proc.stderr[-500:])
-        self.assertIn("VAULT_T15_OK", proc.stdout)
-
-    @unittest.skip("Historical call script lacks a verified request and cost ceiling")
-    def test_t12_real_openai_call(self):
-        shutil.copy2(LIVE / "auth.json", self.home / "auth.json")
-        env = dict(os.environ)
-        env["CODEX_HOME"] = str(self.home)
-        codex = shutil.which("codex") or "codex"
-        proc = __import__("subprocess").run(
-            [codex, "exec", "--ephemeral", "--skip-git-repo-check",
-             "-c", "model_provider=openai", "-c", "model=gpt-6.2-sol",
-             "Reply with exactly VAULT_OPENAI_OK"],
-            capture_output=True, text=True, timeout=300, env=env,
-            encoding="utf-8", errors="replace")
-        self.assertEqual(proc.returncode, 0, proc.stderr[-500:])
-        self.assertIn("VAULT_OPENAI_OK", proc.stdout)
+    def test_live_integration_requires_isolation_and_budget(self):
+        with self.assertRaisesRegex(ValueError, "explicit live-test authorization"):
+            v.require_live_test_authorization(self.home, "synthetic-call-token")
+        auth = self.home / "auth.json"
+        auth.write_text("synthetic auth must not be copied", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "gateway cost bound"):
+            v.require_live_test_authorization(
+                self.home, "synthetic-call-token", authorized=True,
+                gateway_cost_bound=False)
+        self.assertEqual(auth.read_text(encoding="utf-8"),
+                         "synthetic auth must not be copied")
+        self.assertFalse((self.home / "model-switch-ledger.jsonl").exists())
 
 
 if __name__ == "__main__":

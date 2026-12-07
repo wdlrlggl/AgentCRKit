@@ -18,5 +18,5 @@ current revision.
 | Real session migration, desktop UI, OMP and context tiers | NOT_VERIFIED | No new evidence of real migration, desktop automation, interactive OMP, 256K or 1M context. |
 
 The Windows checkout suite discovered **121** tests. **119** passed,
-**0** failed, and **2** disabled live-call scripts were skipped. The private review
+**0** failed, and **2** paid-call opt-ins were skipped. The private review
 includes the exact release hash, test IDs, raw outputs and acceptance evidence.

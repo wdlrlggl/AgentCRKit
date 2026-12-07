@@ -22,9 +22,9 @@ python -m unittest discover -s tests -v
 ```
 
 The suite uses only the Python standard library and creates its own temporary
-`CODEX_HOME`. The retained historical live-call scripts are disabled. A new
-live integration test must use an isolated credential, verify actual upstream
-request/cost bounds, and require separate owner consent before it is added.
+`CODEX_HOME`. Historical live-call scripts have been replaced by a guard test. A new live
+integration test must use an isolated credential, verify independently enforced
+upstream request and cost bounds, and require separate owner consent.
 
 ## Pull requests
 

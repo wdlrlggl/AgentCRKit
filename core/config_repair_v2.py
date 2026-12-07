@@ -767,6 +767,19 @@ def compatibility(home, provider, *, apply=False, backup=None, wait=0):
             "note": "The backup is private and may contain inline credentials."}
 
 
+def require_live_test_authorization(home: Path, token: str, *, authorized=False,
+                                    gateway_cost_bound=False):
+    """Refuse a paid integration test before any credentials or model call."""
+    if not authorized:
+        raise ValueError("explicit live-test authorization is missing")
+    if not gateway_cost_bound:
+        raise ValueError("an independently enforced gateway cost bound is required")
+    if not isinstance(token, str) or not token:
+        raise ValueError("isolated test credential token is missing")
+    if (home / "auth.json").exists():
+        raise ValueError("refusing to use a copied production auth.json")
+
+
 def report_value(value):
     """Redact strings before JSON encoding so escapes cannot hide key assignments."""
     if isinstance(value, str):
