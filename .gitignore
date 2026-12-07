@@ -1,0 +1,36 @@
+__pycache__/
+*.py[cod]
+.contextkeeper/
+.pytest_cache/
+.venv/
+venv/
+
+# Never commit live configuration, backups, or credentials.
+# (Exceptions below are synthetic, non-secret test fixtures.)
+config.toml
+!tests/fixtures/config.toml
+!examples/config.toml.example
+auth.json
+*.jsonl
+config-backups/
+repair-*.json
+*.bak
+*.bak-*
+*.tmp
+
+# Local reports and lab output
+CodexHealthCheck.json
+.env
+dist/
+build/
+
+# Runtime outputs from real use (never fixtures)
+/magpie-desktop-models.json
+/models_cache*.json
+/repair-proposed.toml
+/repair-report.json
+/repair-preview.json
+/handoff/
+/SESSION_HANDOFF*.md
+/SESSION_HANDOFF*.json
+/MIGRATION_MANIFEST.json

@@ -1,0 +1,19 @@
+{
+  "name": "AgentCRKit",
+  "fullName": "AI Coding Agent Compatibility & Recovery Toolkit",
+  "version": "0.1.0-rc.1",
+  "release": "RC1",
+  "buildDate": "2026-12-07",
+  "historicalCodename": "COMA2",
+  "python": "3.11+",
+  "powershell": "Windows PowerShell 5.1 (verified); PowerShell 7 not verified",
+  "license": "MIT",
+  "components": [
+    "CodexHealthCheck",
+    "CodexCompatibilityRepair",
+    "CodexConfigVault",
+    "ModelSwitch",
+    "SessionMigrator",
+    "ContextKeeper"
+  ]
+}

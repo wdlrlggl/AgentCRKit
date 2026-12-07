@@ -1,0 +1,218 @@
+{
+  "models": [
+    {
+      "slug": "codex/gpt-6.2-sol",
+      "display_name": "Example GPT (synthetic)",
+      "description": "Synthetic model entry for AgentCRKit tests.",
+      "default_reasoning_level": "low",
+      "supported_reasoning_levels": [
+        {
+          "effort": "low",
+          "description": ""
+        },
+        {
+          "effort": "medium",
+          "description": ""
+        },
+        {
+          "effort": "high",
+          "description": ""
+        },
+        {
+          "effort": "xhigh",
+          "description": ""
+        },
+        {
+          "effort": "max",
+          "description": ""
+        },
+        {
+          "effort": "ultra",
+          "description": ""
+        }
+      ],
+      "shell_type": "unified_exec",
+      "visibility": "list",
+      "supported_in_api": true,
+      "priority": 1,
+      "additional_speed_tiers": [
+        ""
+      ],
+      "service_tiers": [
+        {
+          "id": "priority",
+          "name": "Example tier",
+          "description": ""
+        }
+      ],
+      "available_access_programs": {
+        "cyber": [
+          "standard"
+        ],
+        "daybreak_availability": "unavailable_for_model"
+      },
+      "availability_nux": null,
+      "upgrade": null,
+      "model_messages": {},
+      "include_skills_usage_instructions": false,
+      "include_plugin_usage_instructions": false,
+      "include_apps_usage_instructions": false,
+      "default_reasoning_summary": "none",
+      "support_verbosity": true,
+      "default_verbosity": "low",
+      "apply_patch_tool_type": "freeform",
+      "web_search_tool_type": "text_and_image",
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "supports_image_detail_original": true,
+      "context_window": 500000,
+      "max_context_window": 872000,
+      "comp_hash": "synthetic",
+      "effective_context_window_percent": 95,
+      "experimental_supported_tools": [
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "supports_search_tool": true,
+      "supports_experimental_context": false,
+      "use_responses_lite": true,
+      "supports_reasoning_effort_updates": true,
+      "node_repl_auto_review_required": true,
+      "node_repl_disabled": false,
+      "tool_mode": "code_mode_only",
+      "multi_agent_version": "v2",
+      "multi_agent_reasoning_effort": "xhigh",
+      "base_instructions": "",
+      "minimal_client_version": "0.0.0",
+      "available_in_plans": [],
+      "supports_reasoning_summaries": true,
+      "supports_parallel_tool_calls": true,
+      "requires_sandboxed_review": false,
+      "prefer_websockets": false,
+      "allow_only_chatgpt_workspace_executor": false,
+      "allow_only_codex_cloud_agent_orchestrator": false,
+      "cyber": {
+        "daybreak_availability": "standard",
+        "available": false,
+        "enrollment_required": false,
+        "unavailable_for_model": false
+      }
+    },
+    {
+      "slug": "commandcode/deepseek/deepseek-v4.1-flash-fast",
+      "display_name": "Example third-party model (synthetic)",
+      "description": "Synthetic model entry for AgentCRKit tests.",
+      "default_reasoning_level": "low",
+      "supported_reasoning_levels": [
+        {
+          "effort": "low",
+          "description": ""
+        },
+        {
+          "effort": "medium",
+          "description": ""
+        },
+        {
+          "effort": "high",
+          "description": ""
+        },
+        {
+          "effort": "xhigh",
+          "description": ""
+        },
+        {
+          "effort": "max",
+          "description": ""
+        },
+        {
+          "effort": "ultra",
+          "description": ""
+        }
+      ],
+      "shell_type": "unified_exec",
+      "visibility": "list",
+      "supported_in_api": true,
+      "priority": 1,
+      "additional_speed_tiers": [
+        ""
+      ],
+      "service_tiers": [
+        {
+          "id": "priority",
+          "name": "Example tier",
+          "description": ""
+        }
+      ],
+      "available_access_programs": {
+        "cyber": [
+          "standard"
+        ],
+        "daybreak_availability": "unavailable_for_model"
+      },
+      "availability_nux": null,
+      "upgrade": null,
+      "model_messages": {},
+      "include_skills_usage_instructions": false,
+      "include_plugin_usage_instructions": false,
+      "include_apps_usage_instructions": false,
+      "default_reasoning_summary": "none",
+      "support_verbosity": true,
+      "default_verbosity": "low",
+      "apply_patch_tool_type": "freeform",
+      "web_search_tool_type": "text_and_image",
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "supports_image_detail_original": true,
+      "context_window": 500000,
+      "max_context_window": 872000,
+      "comp_hash": "synthetic",
+      "effective_context_window_percent": 95,
+      "experimental_supported_tools": [
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "supports_search_tool": true,
+      "supports_experimental_context": false,
+      "use_responses_lite": true,
+      "supports_reasoning_effort_updates": true,
+      "node_repl_auto_review_required": true,
+      "node_repl_disabled": false,
+      "tool_mode": "code_mode_only",
+      "multi_agent_version": "v2",
+      "multi_agent_reasoning_effort": "xhigh",
+      "base_instructions": "",
+      "minimal_client_version": "0.0.0",
+      "available_in_plans": [],
+      "supports_reasoning_summaries": true,
+      "supports_parallel_tool_calls": true,
+      "requires_sandboxed_review": false,
+      "prefer_websockets": false,
+      "allow_only_chatgpt_workspace_executor": false,
+      "allow_only_codex_cloud_agent_orchestrator": false,
+      "cyber": {
+        "daybreak_availability": "standard",
+        "available": false,
+        "enrollment_required": false,
+        "unavailable_for_model": false
+      }
+    }
+  ]
+}

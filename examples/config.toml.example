@@ -1,0 +1,16 @@
+# AgentCRKit configuration template (illustrative values only).
+# Copy to %USERPROFILE%\.codex\config.toml and adapt to your gateway.
+# Never commit a real config.toml: it can reveal private endpoints.
+
+model = "<provider>/<model-id>"
+model_provider = "magpie"
+model_catalog_json = "magpie-desktop-models.json"
+model_auto_compact_token_limit = 40000
+
+[model_providers.magpie]
+name = "magpie"
+base_url = "http://127.0.0.1:3425/v1"
+wire_api = "responses"
+
+[model_providers.magpie.capabilities]
+remote_compaction = "unsupported"
