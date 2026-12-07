@@ -6,7 +6,7 @@
   "buildDate": "2026-12-07",
   "historicalCodename": "COMA2",
   "python": "3.11+",
-  "powershell": "Windows PowerShell 5.1 (verified); PowerShell 7 not verified",
+  "powershell": "Windows PowerShell 5.1; PowerShell 7 not verified",
   "license": "MIT",
   "components": [
     "CodexHealthCheck",
@@ -15,5 +15,6 @@
     "ModelSwitch",
     "SessionMigrator",
     "ContextKeeper"
-  ]
+  ],
+  "reviewPhase": "0.10.2"
 }

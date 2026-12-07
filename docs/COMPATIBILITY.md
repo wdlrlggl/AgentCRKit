@@ -1,7 +1,7 @@
 # Compatibility notes
 
 Tested against **Codex CLI 0.174.0** on Windows 11, Windows PowerShell 5.1, Python
-3.11.9. Other versions may differences in config validation.
+3.11.9. Other versions may differ in config validation.
 
 ## Configuration rules that matter
 
@@ -16,13 +16,12 @@ Tested against **Codex CLI 0.174.0** on Windows 11, Windows PowerShell 5.1, Pyth
 
 ## Gateways
 
-AgentCRKit does not modify a gateway. It expects the gateway to be running when
-`SwitchModel.ps1` is used (default `127.0.0.1:3425`) and requires its `magpie`
-CLI on `PATH` or in `%LOCALAPPDATA%\Programs\magpie`.
+`SwitchModel.ps1` checks the HTTP loopback address and port configured for the
+provider. It selects a model in Codex configuration and validates it through
+Codex. Live gateway routing remains unverified for this candidate.
 
 ## Agents
 
 - **Codex:** primary target; health check, vault, switch, ContextKeeper.
 - **OMP:** historical protected-mode run only; interactive TUI not verified.
-- **Command Code:** supported only through your gateway/provider; not shipped and
-  not affiliated.
+- **Command Code:** gateway/provider integration remains unverified for this candidate.

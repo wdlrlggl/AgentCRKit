@@ -4,11 +4,10 @@
 
 *Protect. Repair. Recover.*
 
-AgentCRKit is a local-first, Windows-oriented toolkit for keeping AI coding agents
-(Codex, OMP, and third-party model providers wired through a local gateway such as
-Magpie) working when configuration, model routing, or long-context sessions break.
-It diagnoses, previews, backs up, repairs, and rolls back. It does not proxy API
-traffic and it does not require your credentials.
+AgentCRKit is a local toolkit for diagnosing, previewing, backing up, repairing,
+and rolling back Codex configuration on Windows. It also selects a Codex model
+for a configured local gateway. Diagnostics can start before model credentials
+are configured.
 
 > **Unofficial project.** AgentCRKit is not affiliated with, endorsed by, or
 > sponsored by OpenAI, DeepSeek, Command Code, Magpie, OMP, or any other vendor
@@ -19,15 +18,17 @@ traffic and it does not require your credentials.
 
 Created and maintained by [Dingling Wu](https://github.com/wdlrlggl).
 
-## What is verified, and what is not
+## Release evidence
 
-| Bucket | Contents |
-|---|---|
-| **Verified for this release** | Config/catalog diagnosis; verified LKG backup; repair with preview, validation and auto-restore; byte-identical rollback; concurrent-writer abort; ContextKeeper stage gates and forbidden-file hashes; packaging/privacy guards; 74 automated tests; clean install from the tracked file list. |
-| **Verified historically (not re-run)** | Three protected Codex long-task runs (3/3), one OMP protected run, one 128K rollout with a single compaction. |
-| **Experimental** | Model switch through a live gateway (requires your own gateway and quota). |
-| **Not verified** | 256K and 1M context; OMP interactive TUI; desktop UI automation; real history migration. |
-| **Not included** | Skills bundle (`switch-gpt`, `switch-deepseek`, `coma2-health`); any vendor binary, SDK, model, key, or session data. |
+Current verification covers isolated Windows PowerShell 5.1 and Python 3.11,
+using Codex CLI 0.174.0 for local configuration parsing. See the [support matrix](docs/FEATURE_SUPPORT_MATRIX.md)
+for test counts, fault injection, and host limits.
+
+Historical evidence includes three protected Codex runs, one non-interactive OMP
+run and a single long-context rollout. Live Magpie or upstream routing, paid
+probes, 256K/1M context, OMP interactive TUI, PowerShell 7, desktop automation,
+and real history migration remain unverified for this candidate. Private Skills,
+vendor binaries and the experimental Lab are outside this release.
 
 ## Why it exists
 
@@ -59,20 +60,20 @@ verified backup.
 
 | Entry point | Role | Writes? |
 |---|---|---|
-| `CodexHealthCheck.ps1` | Read-only diagnostics: config, catalog, compaction, history, error classes | No |
-| `CodexCompatibilityRepair.ps1` | Preview/apply/rollback the minimal provider + `remote_compaction` fix | Only with `-Apply -Yes` |
-| `CodexConfigVault.ps1` | Vault V2: catalog recovery, verified LKG backups, atomic writes, rollback | Only with `-Apply -Yes` |
-| `SwitchModel.ps1` | Guarded GPT/DeepSeek switch; restores keys the gateway dropped; optional route probe | Yes (config only) |
+| `CodexHealthCheck.ps1` | Diagnostics for config, catalog, compaction, history and error classes | Optional JSON report |
+| `CodexCompatibilityRepair.ps1` | Preview, apply or roll back the provider compaction fix | Apply with `-Apply -Yes`, rollback with `-Yes` |
+| `CodexConfigVault.ps1` | Catalog recovery, verified LKG backups, atomic writes and rollback | Explicit backup, apply or rollback |
+| `SwitchModel.ps1` | Selects an exact Catalog model for the local gateway; optional route probe | Apply with `-Apply -Yes`; separately add `-Probe` to call a model |
 | `ContextKeeper.ps1` | Persistent facts, stage gates, checkpoints, resume, handoff | Project directory |
-| `SessionMigrator.ps1` | Read-only handoff extraction with secret redaction | Output folder |
+| `SessionMigrator.ps1` | Local handoff extraction with heuristic redaction | Output folder |
 
 ## Requirements
 
 - Windows 10/11
 - Windows PowerShell 5.1 (verified). PowerShell 7 is not verified.
 - Python 3.11+ on `PATH` (`python` or `py`)
-- Codex CLI or desktop app (this toolkit does not ship Codex)
-- Optional: OMP, Magpie/another gateway, a third-party provider account
+- Codex CLI for local config validation (install separately)
+- A configured local Magpie gateway is required for model switching; OMP detection is informational
 
 No third-party Python packages are required; the code uses the standard library
 only.
@@ -83,7 +84,7 @@ The release is a self-contained folder. Copy it anywhere you control, then run
 from that folder. No installer writes to `%USERPROFILE%\.codex` at rest.
 
 ```powershell
-cd C:\path\to\AgentCRKit
+Set-Location -LiteralPath "<extracted-AgentCRKit-folder>"
 powershell -NoProfile -ExecutionPolicy Bypass -File .\CodexHealthCheck.ps1 -NoReport
 ```
 
@@ -94,8 +95,8 @@ Double-click helpers: `HealthCheck.bat` (read-only), `VaultDiagnose.bat`
 
 Delete the folder. AgentCRKit creates no services, scheduled tasks, PATH entries,
 or registry keys. Files it may create inside `~/.codex`
-(`config-backups/`, `model-switch-ledger.jsonl`, `repair-preview.json`,
-`repair-report.json`) are listed in `docs/` and can be deleted manually.
+(`config-backups/`, `model-switch-ledger.jsonl`) are retained. Output explicitly
+requested outside Codex home is also retained.
 
 ## Quick start
 
@@ -123,9 +124,20 @@ Long-task protection:
 .\ContextKeeper.ps1 --project C:\work\my-project --init --goal "Ship v1" `
   --constraint "data.csv must remain byte-identical" `
   --forbidden data.csv --test-command "python -m unittest -q"
-.\ContextKeeper.ps1 --project C:\work\my-project --checkpoint stage1
-.\ContextKeeper.ps1 --project C:\work\my-project --verify
+.\ContextKeeper.ps1 --project C:\work\my-project --checkpoint stage1 --run-tests
+.\ContextKeeper.ps1 --project C:\work\my-project --verify --run-tests
 ```
+
+Use `--run-tests` only after reviewing the saved shell command in a trusted
+project. By default ContextKeeper skips execution and reports that required
+tests need authorization. Use `--no-require-tests` for facts, hashes and stage
+checks without running a command.
+
+For an isolated first run, create an empty temporary Codex home. Pass its path
+with `-CodexHome` to the health check. For a populated trial, copy
+`tests/fixtures/config.toml` and `tests/fixtures/magpie-desktop-models.json`
+into that home before creating an LKG. Both fixtures are synthetic. Pass the
+same `-CodexHome` to Vault, compatibility repair and model switch commands.
 
 ## Configuration example
 
@@ -140,6 +152,7 @@ model_catalog_json = "magpie-desktop-models.json"
 model_auto_compact_token_limit = 40000
 
 [model_providers.magpie]
+name = "magpie"
 base_url = "http://127.0.0.1:3425/v1"
 wire_api = "responses"
 
@@ -150,9 +163,10 @@ remote_compaction = "unsupported"
 The gateway's base URL and provider ID are environment-specific. Never commit a
 real `config.toml`; use the template in `examples/`.
 
-Credentials are read from the environment or from your existing Codex login.
-AgentCRKit neither stores nor prints API keys, and its backups deliberately
-exclude `auth.json`.
+Local snapshots preserve full config and Catalog bytes and can include inline
+credentials. The backup roles exclude `auth.json`. Store the Codex home under
+your user account with restricted access, and keep snapshots and switch ledgers
+out of source control and uploads.
 
 ## Health diagnosis
 
@@ -170,27 +184,42 @@ The health check is read-only; it inspects history metadata and compaction event
 3. Snapshot the current state (`FAULT_STATE`).
 4. Re-check the file hash immediately before writing (aborts on concurrent writer).
 5. Write atomically, re-validate, then create a `VERIFIED_LKG` backup.
-6. On any failure, restore the fault snapshot and report the error.
+6. On failure, verify the safety snapshot and undo only provable writes that
+   still match their intended bytes. Report conflicts or incomplete recovery.
+
+Use CompatibilityRepair with `-ProviderId` for the config-only compaction fix.
+Use its returned `backup` directory with `-RollbackBackup <directory> -Yes`.
+Legacy standalone compatibility backups have no integrity manifest and cannot
+be restored through this entry point. Vault uses a separate verified LKG format.
+
+ModelSwitch applies `-Apply -Yes` to the Codex config for an existing local
+gateway. It checks the exact target in the Catalog and preserves unknown
+external edits. The Magpie CLI that rewrites Codex config is outside the write
+transaction. Default preview writes no files. The explicitly requested probe
+may cost money and is outside this candidate's verified model coverage.
 
 ## Backup and recovery
 
-Backups contain `config.toml` and the referenced model catalog only, plus a
-manifest of SHA-256 hashes. `auth.json` is never copied. LKG backups are validated
-against the current Codex major/minor version before use.
+Vault LKG uses the exact in-home Catalog name `magpie-desktop-models.json`,
+matched to the backed-up TOML, and checks the recorded Codex version and
+payload hashes. Repair can replace a stale reference without opening or
+writing to the stale path. Use a verified LKG to restore syntactically invalid
+TOML. Fault snapshots are private evidence for recovery.
 
 ## Security
 
-- Default mode is read-only; destructive actions require `-Apply -Yes`.
-- Concurrent writer detection prevents clobbering another tool's changes.
-- Session handoff redacts likely credentials and never executes recorded commands.
-- See [SECURITY.md](SECURITY.md) for the threat model and reporting process.
+Configuration writes require authorization and verify known payloads. Per-file
+atomic replacement and hash checks narrow race windows. Another writer can
+still intervene between checks and replacement, and multi-file operations are
+not globally atomic. Review explicit conflicts before retrying.
+
+SessionMigrator writes into an empty output directory outside Codex home.
+Its redaction is heuristic. Review local and third-party handoffs before sharing.
+See [SECURITY.md](SECURITY.md) for private files and reporting.
 
 ## Feature support matrix
 
-See [docs/FEATURE_SUPPORT_MATRIX.md](docs/FEATURE_SUPPORT_MATRIX.md). Statuses are
-`VERIFIED`, `PARTIALLY_VERIFIED`, `EXPERIMENTAL`, `NOT_VERIFIED`, `UNSUPPORTED`,
-`FAILED`. Long-context tiers are **not** asserted on the basis of a vendor claim
-or a config field; only observed runs count.
+See the [feature support matrix](docs/FEATURE_SUPPORT_MATRIX.md).
 
 ## Known issues
 
@@ -206,7 +235,7 @@ or a config field; only observed runs count.
 - Verified provider-isolation matrix across gateways.
 - Machine-checked long-context tiers with reproducible fixtures.
 - Non-Windows parity for the diagnostics core.
-- Signed release artifacts and an SBOM once the license is finalized.
+- Signed release artifacts and an SBOM for a future release.
 
 ## Contributing
 

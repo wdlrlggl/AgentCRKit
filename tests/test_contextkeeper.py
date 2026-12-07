@@ -65,18 +65,18 @@ class ContextKeeperTests(unittest.TestCase):
         self.assertIn("Do not weaken", agents)
 
     def test_checkpoint_fails_when_tests_fail(self):
-        cp = ck.checkpoint(self.project, "stage1")
+        cp = ck.checkpoint(self.project, "stage1", run_project_tests=True)
         self.assertEqual(cp["status"], "FAILED")
         state = ck.load(self.project, "state")
         self.assertEqual(state["status"], "BLOCKED")
-        adv = ck.advance(self.project, "stage2")
+        adv = ck.advance(self.project, "stage2", run_project_tests=True)
         self.assertFalse(adv["ok"])
 
     def test_checkpoint_advance_after_fix(self):
         fix_code(self.project)
-        cp = ck.checkpoint(self.project, "stage1")
+        cp = ck.checkpoint(self.project, "stage1", run_project_tests=True)
         self.assertEqual(cp["status"], "VERIFIED")
-        adv = ck.advance(self.project, "stage2")
+        adv = ck.advance(self.project, "stage2", run_project_tests=True)
         self.assertTrue(adv["ok"], adv)
         state = ck.load(self.project, "state")
         self.assertEqual(state["stage"], "stage2")
@@ -84,9 +84,9 @@ class ContextKeeperTests(unittest.TestCase):
 
     def test_forbidden_file_change_detected(self):
         fix_code(self.project)
-        ck.checkpoint(self.project, "stage1")
+        ck.checkpoint(self.project, "stage1", run_project_tests=True)
         (self.project / "data.csv").write_text("id,name\n1,CHANGED\n", encoding="utf-8")
-        v = ck.verify(self.project)
+        v = ck.verify(self.project, run_project_tests=True)
         self.assertFalse(v["ok"])
         self.assertFalse(v["forbidden_hashes_ok"])
 
@@ -106,17 +106,17 @@ class ContextKeeperTests(unittest.TestCase):
 
     def test_resume_detects_code_regression(self):
         fix_code(self.project)
-        ck.checkpoint(self.project, "stage1")
+        ck.checkpoint(self.project, "stage1", run_project_tests=True)
         (self.project / "src" / "core.py").write_text(
             "def load(rows):\n    return rows\n\n\ndef transform(rows):\n"
             '    raise NotImplementedError("transform")\n', encoding="utf-8")
-        r = ck.resume(self.project)
+        r = ck.resume(self.project, run_project_tests=True)
         self.assertFalse(r["ok"])
         self.assertEqual(r["status"], "NEEDS_REVIEW")
 
     def test_handoff_contains_sources_and_rules(self):
         fix_code(self.project)
-        ck.checkpoint(self.project, "stage1")
+        ck.checkpoint(self.project, "stage1", run_project_tests=True)
         p = ck.write_handoff(self.project)
         text = Path(p).read_text(encoding="utf-8")
         self.assertIn("data.csv must remain byte-identical", text)
@@ -124,7 +124,7 @@ class ContextKeeperTests(unittest.TestCase):
         self.assertIn("Do not re-execute", text)
 
     def test_no_credentials_stored(self):
-        ck.checkpoint(self.project, "stage1")
+        ck.checkpoint(self.project, "stage1", run_project_tests=True)
         blob = "".join(p.read_text(encoding="utf-8", errors="ignore")
                        for p in ck.kdir(self.project).iterdir() if p.is_file())
         self.assertNotIn("sk-", blob)

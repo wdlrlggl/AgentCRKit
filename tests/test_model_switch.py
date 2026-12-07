@@ -89,7 +89,7 @@ class SwitchTests(unittest.TestCase):
         lines = self.lines()
         self.assertIn('model_provider = "openai"', lines)
         self.assertIn('model_catalog_json = "magpie-desktop-models.json"', lines)
-        self.assertIn("model_provider (default) -> openai", result["changes"])
+        self.assertIn("set model_provider", result["changes"])
         self.assertIn("add model_catalog_json", result["changes"])
 
     def test_normalize_magpie_adds_unsupported(self):
@@ -118,20 +118,12 @@ class SwitchTests(unittest.TestCase):
         self.assertTrue((self.home / "model-switch-ledger.jsonl").is_file())
 
     def test_switch_success_restores_keys_and_ledger(self):
-        self.write_config(model=GPT)
+        self.write_config(model=GPT, catalog=False)
         before_sha = (self.home / "config.toml").read_text(encoding="utf-8")
-
-        def fake_runner(model):
-            (self.home / "config.toml").write_text(
-                BASE_CONFIG.format(model=model).replace('model_catalog_json = "magpie-desktop-models.json"\n', "")
-                .replace('openai_base_url', 'openai_base_url'),
-                encoding="utf-8")
-            return {"output": "switched"}
 
         with mock.patch.object(ms, "gateway_listening", return_value=True), \
              mock.patch.object(ms, "ensure_lkg", return_value="lkg-test"):
-            result = ms.perform_switch(self.home, "deepseek", runner=fake_runner,
-                                       validator=valid)
+            result = ms.perform_switch(self.home, "deepseek", validator=valid)
         self.assertTrue(result["ok"], result)
         lines = self.lines()
         self.assertIn(f'model = "{DS}"', lines)
@@ -184,33 +176,31 @@ class SwitchTests(unittest.TestCase):
         self.write_config(provider=False, catalog=False)
         original = (self.home / "config.toml").read_bytes()
 
-        def runner(model):
-            (self.home / "config.toml").write_text(f'model = "{model}"\n', encoding="utf-8")
-            raise ms.SwitchError("magpie failed mid-switch")
+        real_write = ms.vault._write_atomic
+
+        def writer(path, payload):
+            if path.name == "config.toml" and payload == original:
+                raise OSError("disk full")
+            return real_write(path, payload)
 
         with mock.patch.object(ms, "gateway_listening", return_value=True), \
-             mock.patch.object(ms.vault, "_write_atomic", side_effect=OSError("disk full")):
-            result = ms.perform_switch(self.home, "deepseek", runner=runner)
+             mock.patch.object(ms.vault, "_write_atomic", side_effect=writer), \
+             mock.patch.object(ms, "ensure_lkg", side_effect=OSError("LKG creation failed")):
+            result = ms.perform_switch(self.home, "deepseek", validator=valid)
         self.assertFalse(result["ok"])
         self.assertFalse(result["rollbackOk"])
-        self.assertTrue(result["rollbackErrors"])
         self.assertIn("disk full", json.dumps(result["rollbackErrors"]))
         self.assertNotEqual(original, (self.home / "config.toml").read_bytes())
 
     def test_concurrent_writer_prevents_rollback_overwrite(self):
         self.write_config(model=GPT)
 
-        def runner(model):
-            (self.home / "config.toml").write_text(f'model = "{model}"\n', encoding="utf-8")
-            return {"output": "switched"}
-
         def racing_validator(_home, _text, _catalog):
             (self.home / "config.toml").write_text('model = "external-writer"\n', encoding="utf-8")
             return {"ok": True, "parse": "ok", "provider": "test"}
 
         with mock.patch.object(ms, "gateway_listening", return_value=True):
-            result = ms.perform_switch(self.home, "deepseek", runner=runner,
-                                       validator=racing_validator)
+            result = ms.perform_switch(self.home, "deepseek", validator=racing_validator)
         self.assertFalse(result["ok"])
         self.assertTrue(result["concurrentWriteSuspected"])
         self.assertFalse(result["rollbackOk"])

@@ -1,49 +1,39 @@
 # Security Policy
 
-## Scope
+AgentCRKit diagnoses local Codex state. Applying a change requires `-Apply -Yes`.
+Rollback requires `-Yes`. A probe needs the separate `-Probe` flag along with
+apply authorization and may make a billable model call. ContextKeeper runs a
+project's saved shell command only with `--run-tests`. Review the command and
+use that option only in a project you trust.
 
-AgentCRKit reads and, only on explicit confirmation, writes Codex configuration
-files. It never handles your model credentials, never uploads data, and never
-edits session history. The relevant threats are therefore local: accidental
-config clobbering, leaking secrets into logs or backups, and unsafe repair.
+## Local recovery data
 
-## Design guarantees
+Vault and CompatibilityRepair store private byte-for-byte copies of their
+supported configuration files under `config-backups/`. These roles exclude
+`auth.json`. Config and Catalog files can still contain keys, tokens, headers
+and private endpoints. Keep the Codex home and backups under a user-only
+filesystem account or ACL. AgentCRKit does not change Windows ACLs. Keep these
+files and the model-switch ledger out of source control and uploads.
 
-- Diagnosis is read-only. Configuration writes require `-Apply -Yes`; the model
-  switch previews by default and needs `-Apply -Yes`; rollback needs `-Yes`.
-- Proposed configs are validated with the installed `codex doctor --json` in a
-  temporary `CODEX_HOME` before any real write.
-- Writes are preceded by a hash re-check and followed by verification where the
-  platform allows it. A detected concurrent writer aborts the operation. These
-  checks narrow, but cannot fully eliminate, race windows between check and
-  replace.
-- Backups (`VERIFIED_LKG` and `FAULT_STATE`) never include `auth.json`.
-- Config snapshots and previews can still contain inline credentials; they are
-  local, private files and must not be shared or uploaded.
-- Session handoff redacts likely credentials and lists historical commands as
-  non-executable evidence.
-- No network calls during diagnosis. `-Probe` is opt-in and makes one real model
-  call that may cost money.
+Each transaction checks the original file baseline and writes a known payload
+with same-directory atomic replacement. Recovery verifies the snapshot and
+restores only writes that still match the known payload. An uncertain file is
+left for manual review and the operation reports a conflict. The checks cannot
+lock out other processes between check and replace, and a multi-file repair
+can fail partway. LKG hashes detect corruption and inconsistency. They do not
+authenticate a backup against someone able to edit both payloads and manifest.
+
+## Terminal output and sharing
+
+Default previews list selected changes. Health reports omit raw CLI error
+text and gateway URLs. Reports can include local paths and metadata.
+Redaction is pattern-based and cannot identify every credential or private
+value. Review every report and handoff before sharing. SessionMigrator creates
+files in an empty output directory and does not send them anywhere.
 
 ## Reporting a vulnerability
 
-Do not open a public issue for a security problem. Report it privately to the
-maintainer (see the repository owner profile) and include:
-
-- affected component and version;
-- reproduction steps using synthetic data only;
-- impact assessment.
-
-Please do not include real API keys, tokens, or personal session content in a
-report. Redact secrets; describe their location and type instead.
-
-## Supported versions
-
-| Version | Status |
-|---|---|
-| 0.1.0-rc.1 | Release candidate; fixes accepted |
-
-## If a secret was exposed
-
-If you believe a credential was written to disk or shared, rotate it with the
-provider immediately. AgentCRKit will not rotate or revoke credentials for you.
+Contact the maintainer privately through the repository owner profile. Include
+the affected version, impact and reproduction using synthetic inputs. Avoid
+including real credentials or session content. If you shared a credential,
+revoke or rotate it with its provider.

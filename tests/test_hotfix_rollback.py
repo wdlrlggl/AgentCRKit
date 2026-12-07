@@ -120,7 +120,7 @@ class RollbackIntegrityTests(Base):
 
         def failing(path, data):
             calls["n"] += 1
-            if calls["n"] == 2:
+            if path == self.config:
                 raise OSError("disk full")
             return real(path, data)
 
@@ -133,7 +133,7 @@ class RollbackIntegrityTests(Base):
         real = txn.atomic_write
 
         def wrong_bytes(path, data):
-            if Path(path).name == "config.toml" and data.startswith(b"service_tier"):
+            if path == self.config and data.startswith(b"service_tier"):
                 return real(path, b"# wrong\n")
             return real(path, data)
 

@@ -11,8 +11,8 @@ not invent provider tables.
 The catalog file must match the running Codex schema, not just `{"models": [...]}`.
 Each model needs at least `slug`, `display_name`, and `supported_reasoning_levels`
 as objects (`{"effort": "low", "description": "..."}`), plus the other fields the
-version expects. Copy a known-good catalog from the same Codex version instead of
-hand-writing one. `codex exec` prints the exact missing field.
+version expects. Restore from an intact LKG taken with the same Codex version.
+Use `codex doctor --json` for local parse diagnostics.
 
 ## `os error 2` / catalog path missing
 

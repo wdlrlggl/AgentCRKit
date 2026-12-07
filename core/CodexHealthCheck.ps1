@@ -3,12 +3,11 @@
   Read-only Codex/OMP compatibility health check for Windows.
 .DESCRIPTION
   Diagnostic mode only. It never edits config.toml, auth.json, sessions, state
-  databases, environment variables, or running services. It writes only the
-  JSON/console report unless -NoReport is supplied.
+  databases or running services. The default output is a console summary.
 .PARAMETER CodexHome
   CODEX_HOME to inspect. Defaults to $env:USERPROFILE\.codex.
 .PARAMETER OutputPath
-  Report path. Defaults to .\CodexHealthCheck.json.
+  Optional path for a new report outside CODEX_HOME.
 .PARAMETER MaxHistoryFiles
   Maximum rollout files to inspect for compaction items.
 .PARAMETER NoReport
@@ -18,7 +17,7 @@
 
 param(
     [string]$CodexHome = (Join-Path $env:USERPROFILE ".codex"),
-    [string]$OutputPath = (Join-Path (Get-Location) "CodexHealthCheck.json"),
+    [string]$OutputPath = "",
     [int]$MaxHistoryFiles = 10,
     [switch]$NoReport
 )
@@ -111,14 +110,14 @@ function Get-ProviderSections {
         if ($line -match '^\s*\[model_providers\.([^\.\]]+)\.capabilities\]\s*$') {
             $current = $Matches[1]
             if (-not $providers.ContainsKey($current)) {
-                $providers[$current] = @{ name = $current; remoteCompaction = $null; baseUrl = $null }
+                $providers[$current] = @{ name = $current; remoteCompaction = $null; hasBaseUrl = $false }
             }
             continue
         }
         if ($line -match '^\s*\[model_providers\.([^\]]+)\]\s*$') {
             $current = $Matches[1]
             if (-not $providers.ContainsKey($current)) {
-                $providers[$current] = @{ name = $current; remoteCompaction = $null; baseUrl = $null }
+                $providers[$current] = @{ name = $current; remoteCompaction = $null; hasBaseUrl = $false }
             }
             continue
         }
@@ -126,7 +125,7 @@ function Get-ProviderSections {
         if ($current -and $line -match '^\s*remote_compaction\s*=\s*"([^"]*)"') {
             $providers[$current].remoteCompaction = $Matches[1]
         } elseif ($current -and $line -match '^\s*base_url\s*=\s*"([^"]*)"') {
-            $providers[$current].baseUrl = $Matches[1]
+            $providers[$current].hasBaseUrl = $true
         }
     }
     return $providers
@@ -249,7 +248,7 @@ if (-not $ompPath) {
 
 if ($codexPath) {
     $v = Invoke-Process $codexPath @("--version") 30
-    $version = ($v.StdOut + " " + $v.StdErr).Trim()
+    $version = if ($v.StdOut -match "\b\d+\.\d+\.\d+\b") { $Matches[0] } else { "version unavailable" }
     Add-Check "codex.version" $(if ($v.ExitCode -eq 0) { "ok" } else { "fail" }) $version @{ path = $codexPath }
 } else {
     Add-Check "codex.version" "fail" "codex executable not found on PATH" @{}
@@ -257,7 +256,7 @@ if ($codexPath) {
 
 if ($ompPath) {
     $v = Invoke-Process $ompPath @("--version") 30
-    Add-Check "omp.version" $(if ($v.ExitCode -eq 0) { "ok" } else { "warning" }) (($v.StdOut + " " + $v.StdErr).Trim()) @{ path = $ompPath }
+    Add-Check "omp.version" $(if ($v.ExitCode -eq 0) { "ok" } else { "warning" }) "OMP version command checked" @{}
 } else {
     Add-Check "omp.version" "warning" "omp executable not found" @{}
 }
@@ -272,7 +271,7 @@ try {
         if ($doctorRun.ExitCode -le 1 -and $doctorRun.StdOut.Trim().StartsWith("{")) {
             $doctor = $doctorRun.StdOut | ConvertFrom-Json
         } else {
-            Add-Check "codex.doctor" "warning" "doctor --json unavailable" @{ stderr = $doctorRun.StdErr.Trim() }
+            Add-Check "codex.doctor" "warning" "doctor --json unavailable" @{}
         }
     }
 } finally {
@@ -293,19 +292,18 @@ if ($doctor) {
                 $status = "not_configured"
             }
             if ($status -eq "fail") { $doctorOk = $false }
-            $details = @{ summary = $check.summary }
+            $summary = if ($status -eq "not_configured") { "Codex credentials are not configured" } else { "Codex doctor reported $status" }
+            $details = @{}
             if ($key -eq "config.load" -and $check.details) {
-                $details["model"] = $check.details."model"
-                $details["provider"] = $check.details."model provider"
-                $details["parse"] = $check.details."config.toml parse"
+                $details["parsed"] = ($check.details."config.toml parse" -eq "ok")
             }
-            Add-Check ("doctor." + $key) $status $check.summary $details
+            Add-Check ("doctor." + $key) $status $summary $details
         }
     }
     $parity = $doctor.checks."state.rollout_db_parity"
     if ($parity) {
         $status = if ($parity.status -eq "ok") { "ok" } elseif ($parity.status -eq "fail") { "fail" } else { "warning" }
-        Add-Check "doctor.rollout_db_parity" $status $parity.summary @{
+        Add-Check "doctor.rollout_db_parity" $status "Codex checked rollout database consistency" @{
             missingActiveRows = $parity.details."rollout DB missing active rows"
             duplicateThreadIds = $parity.details."rollout DB duplicate rollout thread ids"
             archivedMismatches = $parity.details."rollout DB archive mismatches"
@@ -336,9 +334,9 @@ if (Test-Path -LiteralPath $configPath) {
     if ($catalogRel) {
         $catalogPath = Join-Path $CodexHome $catalogRel
         if (Test-Path -LiteralPath $catalogPath) {
-            Add-Check "model.catalog" "ok" "model_catalog_json resolves" @{ path = $catalogPath }
+            Add-Check "model.catalog" "ok" "model_catalog_json resolves" @{}
         } else {
-            Add-Check "model.catalog" "fail" "model_catalog_json points to a missing file" @{ path = $catalogPath }
+            Add-Check "model.catalog" "fail" "model_catalog_json points to a missing file" @{}
         }
     } elseif (Test-Path -LiteralPath (Join-Path $CodexHome "magpie-desktop-models.json")) {
         Add-Check "model.catalog" "warning" "catalog file exists but model_catalog_json is not set" @{}
@@ -346,27 +344,25 @@ if (Test-Path -LiteralPath $configPath) {
         Add-Check "model.catalog" "ok" "no model catalog configured" @{}
     }
     $providers = Get-ProviderSections $configLines
-    $providerList = @()
-    foreach ($k in $providers.Keys) { $providerList += $providers[$k] }
     Add-Check "model.routing" "ok" "default model/provider read from config" @{
-        model = $model
-        modelProvider = $defaultProvider
-        providers = $providerList
+        modelConfigured = [bool]$model
+        customProvider = [bool]($defaultProvider -and $defaultProvider -ne "openai")
+        providerCount = $providers.Count
     }
     if ($defaultProvider -and $providers.ContainsKey($defaultProvider)) {
         $cap = $providers[$defaultProvider].remoteCompaction
         $status = "ok"
-        $summary = "default provider remote_compaction = $cap"
+        $summary = "default provider compaction setting checked"
         if ($defaultProvider -eq "openai" -and $cap -ne "v2") {
             $status = "warning"; $summary = "default provider openai but remote_compaction is not v2"
         }
         if ($defaultProvider -ne "openai" -and $cap -ne "unsupported") {
             $status = "warning"; $summary = "third-party default provider without remote_compaction=unsupported"
         }
-        Add-Check "compaction.setting" $status $summary @{ provider = $defaultProvider; remoteCompaction = $cap }
+        Add-Check "compaction.setting" $status $summary @{}
     }
     if ($providers.ContainsKey("openai")) {
-        Add-Check "provider.openai" "ok" "built-in openai provider remains configured" @{ baseUrl = $providers["openai"].baseUrl }
+        Add-Check "provider.openai" "ok" "built-in openai provider remains configured" @{ hasBaseUrl = $providers["openai"].hasBaseUrl }
     }
 } else {
     Add-Check "config.hash" "fail" "config.toml missing" @{ path = $configPath }
@@ -424,9 +420,27 @@ $report = [ordered]@{
     note = "Read-only diagnostic. No config, auth, session, database, or environment changes were made."
 }
 
-if (-not $NoReport) {
-    $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $OutputPath -Encoding UTF8
-    Write-Host ("Report: " + $OutputPath)
+if ($OutputPath -and -not $NoReport) {
+    $dest = [System.IO.Path]::GetFullPath($OutputPath)
+    $private = [System.IO.Path]::GetFullPath($CodexHome).TrimEnd('\') + '\'
+    if ($dest.StartsWith($private, [StringComparison]::OrdinalIgnoreCase) -or
+        [System.IO.Path]::GetFileName($dest) -in @("config.toml", "auth.json", "manifest.json", "magpie-desktop-models.json") -or
+        [System.IO.Path]::GetFileName($dest) -match '[:. ]$|:') {
+        throw "Choose a new report file outside CODEX_HOME."
+    }
+    $parent = [System.IO.DirectoryInfo]::new([System.IO.Path]::GetDirectoryName($dest))
+    while ($parent) {
+        if (-not $parent.Exists -or ($parent.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            throw "Report parent must exist and must not use a reparse point."
+        }
+        $parent = $parent.Parent
+    }
+    $stream = [System.IO.File]::Open($dest, [System.IO.FileMode]::CreateNew)
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Depth 8))
+        $stream.Write($bytes, 0, $bytes.Length)
+    } finally { $stream.Dispose() }
+    Write-Host "Health report created. Review local paths and metadata before sharing."
 }
 foreach ($c in $script:checks) {
     $icon = if ($c.status -eq "ok") { "[ok]  " } elseif ($c.status -eq "warning") { "[warn]" } elseif ($c.status -eq "not_configured") { "[todo]" } else { "[fail]" }

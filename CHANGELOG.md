@@ -6,6 +6,18 @@ Initial public release candidate under the AgentCRKit name. Functionality is
 carried over from the project's earlier RC1.1 / RC1.2 line and re-verified in
 this repository.
 
+### Phase 0.10.2 safety closure
+
+- Unified guarded writes for Vault, CompatibilityRepair and ModelSwitch.
+- Restricted Catalog roles and validated the exact backup payload used for restore.
+- Added deterministic write-ownership and conflict regression tests, including
+  fault injection through Windows PowerShell 5.1.
+- ModelSwitch previews by default and requires explicit apply and probe consent.
+  ContextKeeper requires explicit opt-in to run a saved project shell command.
+- MIT License, Copyright (c) 2026 Dingling Wu. See the supported and unverified
+  surfaces in the [feature support matrix](docs/FEATURE_SUPPORT_MATRIX.md).
+- Private Skills and the experimental Lab remain outside this release.
+
 ### Added
 - Stable entry points for health check, compatibility repair, vault, model
   switch, ContextKeeper, and session migrator.
@@ -25,13 +37,9 @@ this repository.
 - Removed personal health reports from the distribution; they remain in the
   private baseline only.
 
-### Verified
-- `python -m unittest discover -s tests`: 90 tests, all passing, 2 skipped in a
-  git checkout (3 in a plain folder copy)
-  (the skipped tests require explicit opt-in for paid model calls).
-- Clean install from a git file list: 72/72, and vault create → repair →
-  rollback with byte-identical restore.
-- Real `codex doctor` accepts the synthetic fixture (3 integration tests).
+### Verification
+
+See the [feature support matrix](docs/FEATURE_SUPPORT_MATRIX.md) and its current review evidence.
 
 ### Known limitations
 - Long-context tiers above 128K are not verified.

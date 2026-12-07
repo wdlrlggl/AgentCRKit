@@ -252,14 +252,23 @@ def run_tests(project, command):
         return {"ran": True, "ok": False, "exit": None, "tail": "timeout"}
 
 
-def checkpoint(project, stage, expected_facts=None, require_tests=True):
+def check_project_tests(project, state, require_tests, run_project_tests):
+    if not require_tests:
+        return {"ran": False, "ok": None, "reason": "tests are not required and were not run"}
+    if not run_project_tests:
+        return {"ran": False, "ok": False,
+                "reason": "tests require --run-tests in a trusted project"}
+    return run_tests(project, state.get("test_command"))
+
+
+def checkpoint(project, stage, expected_facts=None, require_tests=True, *, run_project_tests=False):
     project = Path(project)
     state = load(project, "state")
     if not state:
         raise ValueError("state missing; run init")
     doc = _facts_doc(project)
     verified_facts = verify_facts(project, expected_facts)
-    tests = run_tests(project, state.get("test_command"))
+    tests = check_project_tests(project, state, require_tests, run_project_tests)
     snap = snapshot(project, [f["text"] for f in _active(doc)
                               if f["category"] == "forbidden_file"])
     ok = verified_facts["ok"] and (tests["ok"] if require_tests else True)
@@ -314,7 +323,7 @@ def verify_facts(project, expected=None):
     return result
 
 
-def verify(project, require_tests=True, expected_facts=None):
+def verify(project, require_tests=True, expected_facts=None, *, run_project_tests=False):
     project = Path(project)
     state = load(project, "state")
     cp = load(project, "checkpoint")
@@ -329,7 +338,7 @@ def verify(project, require_tests=True, expected_facts=None):
         for rel, digest in (cp["snapshot"].get("forbidden_hashes") or {}).items():
             if current["forbidden_hashes"].get(rel) != digest:
                 hashes_ok = False
-    tests = run_tests(project, state.get("test_command"))
+    tests = check_project_tests(project, state, require_tests, run_project_tests)
     stage_ok = True
     if cp and state.get("completed_stage", state.get("stage")) != cp.get("stage"):
         stage_ok = False
@@ -346,12 +355,12 @@ def verify(project, require_tests=True, expected_facts=None):
         result["errors"] = ([] if facts["ok"] else facts["errors"]) + \
                            ([] if hashes_ok else ["forbidden file changed"]) + \
                            ([] if stage_ok else ["stage/checkpoint mismatch"]) + \
-                           ([] if tests["ok"] else ["tests failing"])
+                           ([] if not require_tests or tests["ok"] else [tests.get("reason", "tests failing")])
     return result
 
 
-def advance(project, to_stage, require_tests=True):
-    result = verify(project, require_tests=require_tests)
+def advance(project, to_stage, require_tests=True, *, run_project_tests=False):
+    result = verify(project, require_tests=require_tests, run_project_tests=run_project_tests)
     if not result["ok"]:
         return {"ok": False, "reason": "verification failed; refusing to advance",
                 "verification": result}
@@ -364,12 +373,12 @@ def advance(project, to_stage, require_tests=True):
     return {"ok": True, "stage": to_stage, "verification": result}
 
 
-def resume(project):
+def resume(project, require_tests=True, *, run_project_tests=False):
     state = load(project, "state")
     cp = load(project, "checkpoint")
     if not state:
         return {"ok": False, "status": "NO_STATE"}
-    result = verify(project, require_tests=True)
+    result = verify(project, require_tests=require_tests, run_project_tests=run_project_tests)
     status = "OK" if result["ok"] else "NEEDS_REVIEW"
     return {"ok": result["ok"], "status": status, "state": state,
             "checkpoint": cp, "verification": result}
@@ -418,7 +427,13 @@ def main(argv=None):
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--handoff", action="store_true")
     ap.add_argument("--show", action="store_true")
+    test_policy = ap.add_mutually_exclusive_group()
+    test_policy.add_argument("--run-tests", action="store_true",
+                             help="execute the saved shell command in a project you trust")
+    test_policy.add_argument("--no-require-tests", action="store_true",
+                             help="check facts, hashes and stage without executing tests")
     args = ap.parse_args(argv)
+    options = dict(require_tests=not args.no_require_tests, run_project_tests=args.run_tests)
     p = Path(args.project)
     if args.init:
         if not args.goal:
@@ -426,13 +441,13 @@ def main(argv=None):
         out = init(p, args.goal, args.constraint, args.decision, args.forbidden,
                    args.test_command)
     elif args.checkpoint:
-        out = checkpoint(p, args.checkpoint)
+        out = checkpoint(p, args.checkpoint, **options)
     elif args.verify:
-        out = verify(p)
+        out = verify(p, **options)
     elif args.advance:
-        out = advance(p, args.advance)
+        out = advance(p, args.advance, **options)
     elif args.resume:
-        out = resume(p)
+        out = resume(p, **options)
     elif args.handoff:
         out = {"handoff": write_handoff(p)}
     elif args.show:
@@ -441,7 +456,7 @@ def main(argv=None):
     else:
         out = diagnose(p)
     print(json.dumps(out, ensure_ascii=False, indent=2)[:6000])
-    return 0 if out.get("ok", True) else 1
+    return 0 if out.get("ok", out.get("status") != "FAILED") else 1
 
 
 def diagnose(project):

@@ -26,6 +26,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import patch_txn as txn
+
 TOOL = "build_handoff"
 VERSION = 1
 DEFAULT_SESSIONS = Path.home() / ".codex" / "sessions"
@@ -69,10 +71,8 @@ def find_rollouts(session: str):
     p = Path(session)
     if p.is_file():
         return [p.resolve()]
-    roots = [DEFAULT_SESSIONS]
     codex_home = os.environ.get("CODEX_HOME")
-    if codex_home:
-        roots.append(Path(codex_home) / "sessions")
+    roots = [Path(codex_home) / "sessions" if codex_home else DEFAULT_SESSIONS]
     matches = []
     for root in roots:
         if not root.is_dir():
@@ -397,6 +397,11 @@ def render_markdown(meta, facts, project_state, summary, redactions, third_party
     return "\n".join(lines).rstrip() + "\n"
 
 
+def write_new(path: Path, text: str):
+    with txn.check_path(path).open("x", encoding="utf-8") as file:
+        file.write(text)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Build a read-only session handoff")
     ap.add_argument("--session", required=True, help="thread id prefix or rollout path")
@@ -408,15 +413,20 @@ def main(argv=None):
                     help="free-text authorization basis recorded in the manifest")
     args = ap.parse_args(argv)
 
+    out = txn.check_path(Path(args.out).expanduser(), directory=True)
+    configured_home = Path(os.environ.get("CODEX_HOME") or DEFAULT_SESSIONS.parent)
+    if any(txn.inside(home, out) for home in {configured_home, DEFAULT_SESSIONS.parent}):
+        ap.error("choose an output directory outside CODEX_HOME")
+    if out.exists() and any(out.iterdir()):
+        ap.error("choose an empty output directory to avoid overwriting handoff files")
     rollouts = find_rollouts(args.session)
     src_hashes = [sha256_file(p) for p in rollouts]
     meta, facts, project_state, summary, redactions, files_scanned = extract(
         rollouts, Path(args.project) if args.project else None)
 
-    out = Path(args.out).expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
     local_md = render_markdown(meta, facts, project_state, summary, redactions)
-    (out / "SESSION_HANDOFF.md").write_text(local_md, encoding="utf-8")
+    write_new(out / "SESSION_HANDOFF.md", local_md)
     handoff = {
         "tool": TOOL, "version": VERSION,
         "source": {"files": files_scanned, "sha256s_before": src_hashes, **meta},
@@ -426,8 +436,7 @@ def main(argv=None):
         "redactions": redactions,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
-    (out / "SESSION_HANDOFF.json").write_text(
-        json.dumps(handoff, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_new(out / "SESSION_HANDOFF.json", json.dumps(handoff, ensure_ascii=False, indent=2))
 
     third_party_path = None
     if args.authorize_third_party:
@@ -436,7 +445,7 @@ def main(argv=None):
                                 third_party=True)
         tp_md, more = redact(tp_md)
         third_party_path = out / "SESSION_HANDOFF.third_party.md"
-        third_party_path.write_text(tp_md, encoding="utf-8")
+        write_new(third_party_path, tp_md)
         for k, v in more.items():
             redactions[k] = redactions.get(k, 0) + v
 
@@ -471,8 +480,7 @@ def main(argv=None):
         ],
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
-    (out / "MIGRATION_MANIFEST.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_new(out / "MIGRATION_MANIFEST.json", json.dumps(manifest, ensure_ascii=False, indent=2))
 
     print(json.dumps({"out": str(out), "facts": manifest["facts"],
                       "source_sha_unchanged": manifest["source"]["unchanged"],

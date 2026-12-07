@@ -13,11 +13,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+
+CATALOG_NAME = "magpie-desktop-models.json"
 
 
 def sha_bytes(data: bytes | None) -> str | None:
@@ -39,12 +42,14 @@ def read_opt(path: Path) -> bytes | None:
 
 
 def atomic_write(path: Path, data: bytes):
+    path = check_path(path)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.tmp-", dir=str(path.parent))
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
+        check_path(path)
         os.replace(tmp, path)
     finally:
         try:
@@ -73,17 +78,34 @@ def inside(base: Path, target: Path) -> bool:
         return False
 
 
+def check_path(path: Path, *, directory: bool = False) -> Path:
+    """Check the lexical path without following a link in any component."""
+    path = path.absolute()
+    if ".." in path.parts:
+        raise ValueError("parent traversal is not allowed")
+    if os.name == "nt" and any(":" in part or part.endswith((" ", "."))
+                               for part in path.parts[1:]):
+        raise ValueError("Windows stream and trailing-dot/space aliases are not allowed")
+    for component in (*reversed(path.parents), path):
+        try:
+            info = component.lstat()
+        except FileNotFoundError:
+            continue
+        if (stat.S_ISLNK(info.st_mode) or
+                getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError(f"links and reparse points are not allowed: {component}")
+        if component != path or directory:
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError(f"expected directory: {component}")
+        elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"expected an unaliased regular file: {component}")
+    return path
+
+
 def safe_manifest_name(value, home: Path) -> Path:
-    """Accept only a plain file name that resolves directly inside home."""
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError("manifest catalog name is missing")
-    name = Path(value)
-    if name.is_absolute() or name.name != value or ".." in name.parts:
-        raise ValueError(f"unsafe catalog name in manifest: {value!r}")
-    target = home / name
-    if target.parent.resolve() != home.resolve():
-        raise ValueError(f"catalog escapes home: {value!r}")
-    return target
+    if value != CATALOG_NAME:
+        raise ValueError("unsupported catalog file role; expected " + CATALOG_NAME)
+    return check_path(home / CATALOG_NAME)
 
 
 @dataclass
@@ -91,6 +113,7 @@ class TxnFile:
     path: Path
     before: bytes | None
     after: bytes | None = None
+    uncertain: bool = field(default=False, init=False)
     existed: bool = field(init=False)
 
     def __post_init__(self):
@@ -104,6 +127,20 @@ class TxnFile:
     def after_sha(self):
         return sha_bytes(self.after)
 
+    def check(self):
+        check_path(self.path)
+        expected = self.before_sha if self.after is None else self.after_sha
+        if sha_file(self.path) != expected:
+            raise RuntimeError(f"{self.path.name} changed by another writer; concurrent write conflict")
+
+    def write(self, payload: bytes, writer=None):
+        self.check()
+        self.uncertain = True
+        (writer or atomic_write)(self.path, payload)
+        self.uncertain = False
+        self.after = payload
+        self.check()
+
 
 def restore_owned(txn: list[TxnFile], writer=None) -> dict:
     """Undo only what this transaction wrote, and only if nothing else touched it.
@@ -114,9 +151,18 @@ def restore_owned(txn: list[TxnFile], writer=None) -> dict:
     restored, skipped, conflicts, errors = [], [], [], []
     write = writer or atomic_write
     for item in reversed(txn):
-        if item.after is None:
+        if item.after is None and not item.uncertain:
             continue  # we never wrote this file
-        current = sha_file(item.path)
+        try:
+            check_path(item.path)
+            current = sha_file(item.path)
+        except (ValueError, OSError) as exc:
+            errors.append({"path": str(item.path), "error": str(exc)})
+            continue
+        if item.uncertain:
+            if current != item.before_sha:
+                conflicts.append({"path": str(item.path), "reason": "write outcome uncertain"})
+            continue
         # Something other than us changed it after our write: do not touch it.
         if current != item.after_sha:
             conflicts.append({
@@ -130,13 +176,17 @@ def restore_owned(txn: list[TxnFile], writer=None) -> dict:
             # We created it and nobody else touched it: safe to remove.
             try:
                 item.path.unlink()
-                restored.append({"path": str(item.path), "action": "removed"})
+                if sha_file(item.path) is None:
+                    restored.append({"path": str(item.path), "action": "removed"})
+                else:
+                    conflicts.append({"path": str(item.path), "reason": "file recreated during recovery"})
             except FileNotFoundError:
                 restored.append({"path": str(item.path), "action": "already-absent"})
             except OSError as exc:
                 errors.append({"path": str(item.path), "error": str(exc)})
             continue
         try:
+            item.check()
             write(item.path, item.before)
             if sha_file(item.path) != item.before_sha:
                 errors.append({"path": str(item.path),
@@ -144,7 +194,7 @@ def restore_owned(txn: list[TxnFile], writer=None) -> dict:
                 skipped.append(str(item.path))
             else:
                 restored.append({"path": str(item.path), "action": "restored"})
-        except OSError as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             errors.append({"path": str(item.path), "error": str(exc)})
     ok = not conflicts and not errors and not skipped
     return {"ok": ok, "restored": restored, "skipped": skipped,

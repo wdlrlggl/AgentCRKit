@@ -8,25 +8,19 @@ permissions:
   contents: read
 
 jobs:
-  unit-tests:
+  offline-regression:
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
         python: ["3.11", "3.12"]
+    env:
+      AGENTCRKIT_REAL_CALLS: "0"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - name: Run unit tests (no paid model calls)
+      - name: Offline unit, fault-injection and platform tests
         run: python -m unittest discover -s tests -v
-      - name: Confirm no external CLI is required
-        shell: bash
-        run: |
-          python - <<'PY'
-          import shutil, sys
-          print("codex on PATH:", shutil.which("codex"))
-          print("powershell on PATH:", shutil.which("powershell") or shutil.which("pwsh"))
-          PY

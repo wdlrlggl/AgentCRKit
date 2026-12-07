@@ -1,18 +1,9 @@
 #!/usr/bin/env python3
-"""AgentCRKit guarded model switch.
-
-Switches Codex's model through Magpie, restores the config keys Magpie drops
-(``model_provider`` / ``model_catalog_json``), validates the result, optionally
-probes the real upstream route, and records a secret-free switch ledger.
-
-Default mode changes config and the model. The probe is opt-in because it makes
-one small real model call.
-"""
+"""Select a gateway model in Codex using a guarded, local configuration transaction."""
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -23,11 +14,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config_repair_v2 as vault  # noqa: E402
+import patch_txn as txn  # noqa: E402
 
 TOOL = "AgentCRKit-ModelSwitch"
 VERSION = "1.1.0"
@@ -56,33 +50,15 @@ def utcnow():
     return datetime.now(timezone.utc).isoformat()
 
 
-def data_sha(data: bytes | None) -> str | None:
-    return None if data is None else hashlib.sha256(data).hexdigest()
-
-
-def file_sha_opt(path: Path) -> str | None:
-    try:
-        return data_sha(path.read_bytes())
-    except FileNotFoundError:
-        return None
+file_sha_opt = txn.sha_file
 
 
 def write_checked(path: Path, data: bytes, expected_sha: str | None):
-    """Write only if the file still matches expected_sha (None = must be absent)."""
-    current = path.read_bytes() if path.is_file() else None
-    current_sha = data_sha(current)
-    if current_sha != expected_sha:
-        raise ConcurrentWriteError(
-            f"{path.name} changed by another writer (expected "
-            f"{expected_sha[:8] if expected_sha else 'absent'}, found "
-            f"{current_sha[:8] if current_sha else 'absent'})")
-    vault._write_atomic(path, data)
-    actual = file_sha_opt(path)
-    wanted = data_sha(data)
-    if actual != wanted:
-        raise SwitchError(f"{path.name} verification failed after write "
-                          f"(expected {wanted[:8] if wanted else 'absent'}, found "
-                          f"{actual[:8] if actual else 'absent'})")
+    current = txn.read_opt(txn.check_path(path))
+    entry = txn.TxnFile(path, current)
+    if entry.before_sha != expected_sha:
+        raise ConcurrentWriteError(f"{path.name} changed by another writer")
+    entry.write(data, vault._write_atomic)
 
 
 def resolve_target(target: str) -> str:
@@ -106,34 +82,9 @@ def served_for_model(model: str) -> str:
     return model.split("/", 1)[1] if "/" in model else model
 
 
-def wait_config_stable(home: Path, timeout: float = 2.5, interval: float = 0.15) -> str:
-    """Wait until config.toml stops changing (Magpie may rewrite after the CLI returns)."""
-    config = home / "config.toml"
-    deadline = time.time() + timeout
-    last = None
-    same = 0
-    while time.time() < deadline:
-        try:
-            digest = vault.sha256(config)
-        except OSError:
-            time.sleep(interval)
-            continue
-        if digest == last:
-            same += 1
-            if same >= 2:
-                return digest
-        else:
-            last = digest
-            same = 0
-        time.sleep(interval)
-    if last is None:
-        raise SwitchError("config.toml is unreadable")
-    return last
-
-
-def catalog_models(path: Path) -> list[str]:
+def catalog_models(path: Path | bytes) -> list[str]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path if isinstance(path, bytes) else txn.check_path(path).read_bytes())
     except (OSError, json.JSONDecodeError) as exc:
         raise SwitchError(f"model catalog unreadable: {type(exc).__name__}: {exc}")
     models = data.get("models") if isinstance(data, dict) else None
@@ -153,55 +104,7 @@ def catalog_models(path: Path) -> list[str]:
 
 
 def catalog_has_model(slugs: list[str], model: str) -> bool:
-    if model in slugs:
-        return True
-    return any(model in slug or slug in model for slug in slugs)
-
-
-def _lkg_catalog(home: Path) -> Path | None:
-    for item in vault.find_lkg(home):
-        meta = item["manifest"].get("catalog") or {}
-        name = meta.get("name")
-        if not name:
-            continue
-        src = Path(item["path"]) / name
-        if src.is_file():
-            return src
-    return None
-
-
-def ensure_catalog(home: Path, lines, model: str, changes: list[str],
-                   write_log: list[dict] | None = None) -> Path:
-    """Ensure the referenced catalog exists, is valid JSON, and lists the target model."""
-    rel = vault.get_value(lines, "model_catalog_json")
-    target = vault.catalog_path(home, rel) if rel else home / DEFAULT_CATALOG
-    if target is None:
-        target = home / DEFAULT_CATALOG
-    need = not target.is_file()
-    if not need:
-        try:
-            slugs = catalog_models(target)
-        except SwitchError:
-            need = True
-            slugs = []
-    if need:
-        src = _lkg_catalog(home)
-        if src is None:
-            raise SwitchError("model catalog is missing and no verified LKG catalog is available")
-        before = file_sha_opt(target)
-        payload = src.read_bytes()
-        write_checked(target, payload, before)
-        if write_log is not None:
-            write_log.append({"path": str(target), "beforeSha256": before,
-                              "afterSha256": data_sha(payload)})
-        changes.append(f"restore model catalog {target.name} from LKG")
-        slugs = catalog_models(target)
-    if not rel:
-        vault._set_top(lines, "model_catalog_json", target.name if target.parent == home else str(target))
-        changes.append("add model_catalog_json")
-    if not catalog_has_model(slugs, model):
-        raise SwitchError(f"model catalog {target.name} does not contain {model}")
-    return target
+    return model in slugs
 
 
 def ensure_unsupported_capability(lines, provider: str, changes: list[str]):
@@ -230,62 +133,84 @@ def ensure_unsupported_capability(lines, provider: str, changes: list[str]):
     changes.append(f"add {provider}.remote_compaction=unsupported")
 
 
-def normalize_config(home: Path, provider: str = "openai", model: str | None = None,
-                     validator=None, expected_sha: str | None = None,
-                     write_log: list[dict] | None = None) -> dict:
-    """Restore the keys Magpie drops and validate the config before writing it."""
-    config = home / "config.toml"
-    if not config.is_file():
-        raise SwitchError("config.toml is missing")
-    if expected_sha is None:
-        expected_sha = file_sha_opt(config)
-    lines, eol = vault.read_lines(config)
+def build_switch(home, entries, provider, model):
+    catalog, config = entries
+    lines, eol = vault.split_config(config.before)
     model = model or vault.get_value(lines, "model")
-    if not model:
-        raise SwitchError("config.toml has no model")
-    if provider not in ("openai", "magpie"):
-        raise SwitchError(f"unsupported provider mode {provider!r}")
-    changes: list[str] = []
-
-    current = vault.get_value(lines, "model_provider")
-    if current != provider:
-        vault._set_top(lines, "model_provider", provider)
-        changes.append(f"model_provider {current or '(default)'} -> {provider}")
+    if not model or provider not in ("openai", "magpie"):
+        raise SwitchError("select a model and a supported provider")
+    ref = vault.catalog_reference(config.before)
+    if ref is not None:
+        txn.safe_manifest_name(ref, home)
+    changes = []
+    for key, value in (("model", model), ("model_provider", provider),
+                       ("model_catalog_json", txn.CATALOG_NAME)):
+        if vault.get_value(lines, key) != value:
+            vault._set_top(lines, key, value)
+            changes.append("add model_catalog_json" if key == "model_catalog_json" else f"set {key}")
     if provider == "magpie":
         ensure_unsupported_capability(lines, provider, changes)
+    text = eol.join(lines) + eol
+    doc = tomllib.loads(text)
+    if (doc.get("model") != model or doc.get("model_provider") != provider
+            or doc.get("model_catalog_json") != txn.CATALOG_NAME):
+        raise SwitchError("could not safely rewrite the top-level model settings")
+    cat_payload = catalog.before
+    try:
+        slugs = catalog_models(cat_payload or b"")
+    except SwitchError:
+        for record in vault.find_lkg(home):
+            _, _, cat_payload = vault._load_backup(Path(record["path"]), home, False)
+            if cat_payload is not None:
+                break
+        if cat_payload is None or cat_payload == catalog.before:
+            raise SwitchError("model catalog is missing or invalid and no verified LKG catalog is available")
+        slugs = catalog_models(cat_payload)
+        changes.append(f"restore {txn.CATALOG_NAME} from LKG")
+    if not catalog_has_model(slugs, model):
+        raise SwitchError("model catalog does not contain the exact target model")
+    return text, cat_payload, changes, model, doc
 
-    catalog = ensure_catalog(home, lines, model, changes, write_log)
 
-    text = "\n".join(lines) + eol
+def switch_entries(home):
+    config = txn.check_path(home / "config.toml")
+    catalog = txn.safe_manifest_name(txn.CATALOG_NAME, home)
+    return [txn.TxnFile(catalog, txn.read_opt(catalog)), txn.TxnFile(config, config.read_bytes())]
+
+
+def normalize_config(home: Path, provider: str = "openai", model: str | None = None,
+                     validator=None, expected_sha: str | None = None, *, entries=None):
+    """Validate and apply a deterministic gateway configuration in one transaction."""
+    entries = switch_entries(home) if entries is None else entries
+    catalog, config = entries
+    if expected_sha is not None and config.before_sha != expected_sha:
+        raise ConcurrentWriteError("config changed by another writer")
+    text, cat_payload, changes, model, _ = build_switch(home, entries, provider, model)
     validate = validator or vault.doctor_config_parse
-    parse = validate(home, text, catalog)
+    parse = validate(home, text, cat_payload)
     if not parse.get("ok"):
-        raise SwitchError(f"proposed config failed validation: {parse}")
-    payload = text.encode("utf-8")
-    write_checked(config, payload, expected_sha)
-    after_sha = data_sha(payload)
-    if write_log is not None:
-        write_log.append({"path": str(config), "beforeSha256": expected_sha,
-                          "afterSha256": after_sha})
-    return {"changes": changes, "catalog": str(catalog), "parse": parse,
-            "model": model, "provider": provider, "text": text,
-            "configSha256": after_sha}
+        raise SwitchError("proposed config failed validation")
+    safety, journal = vault.checked_snapshot(home, entries, "pre-model-switch")
+    try:
+        if cat_payload != catalog.before:
+            catalog.write(cat_payload, vault._write_atomic)
+        config.write(text.encode("utf-8"), vault._write_atomic)
+        for entry in entries:
+            entry.check()
+    except Exception as exc:
+        outcome = vault.recover(entries, safety, journal, vault._write_atomic)
+        if not outcome["ok"] or outcome.get("journalError"):
+            raise SwitchRecoveryError(str(exc), outcome) from exc
+        raise
+    return {"changes": changes, "catalog": str(catalog.path), "parse": parse,
+            "model": model, "provider": provider, "configSha256": config.after_sha,
+            "snapshot": safety, "journal": journal}
 
 
-def run_magpie(model: str, timeout: int = 60) -> dict:
-    exe = shutil.which("magpie")
-    if not exe:
-        candidate = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "magpie" / "magpie.exe"
-        if candidate.is_file():
-            exe = str(candidate)
-    if not exe:
-        raise SwitchError("magpie CLI not found in PATH")
-    proc = subprocess.run([exe, "codex", "model", model], capture_output=True, text=True,
-                          timeout=timeout, encoding="utf-8", errors="replace")
-    output = ((proc.stdout or "") + (proc.stderr or "")).strip()
-    if proc.returncode != 0:
-        raise SwitchError(f"magpie switch failed (exit {proc.returncode}): {output[:500]}")
-    return {"command": [exe, "codex", "model", model], "output": output}
+class SwitchRecoveryError(SwitchError):
+    def __init__(self, message, outcome):
+        super().__init__(f"{message}; recovery was partial")
+        self.outcome = outcome
 
 
 def gateway_listening(host: str = "127.0.0.1", port: int = 3425, timeout: float = 1.0) -> bool:
@@ -403,15 +328,14 @@ def probe_route(home: Path, model: str, timeout: int = 180) -> dict:
         return {"ok": False, "reason": "codex CLI not found"}
     temp = Path(tempfile.mkdtemp(prefix="agentcrkit-switch-probe-"))
     out = temp / "last.txt"
-    events = temp / "events.jsonl"
     started = time.time()
-    cmd = [codex, "exec", "--ephemeral", "-C", str(temp), "--skip-git-repo-check", "--json",
+    cmd = [codex, "exec", "--ephemeral", "--sandbox", "read-only", "--model", model, "-C", str(temp), "--skip-git-repo-check", "--json",
            "-c", "model_reasoning_effort=low", "-c", "approval_policy=never",
            "-o", str(out), PROBE_PROMPT]
     try:
+        env = dict(os.environ, CODEX_HOME=str(home.absolute()))
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                              encoding="utf-8", errors="replace")
-        events.write_text(proc.stdout or "", encoding="utf-8")
+                              encoding="utf-8", errors="replace", env=env)
         last = out.read_text(encoding="utf-8").strip() if out.is_file() else ""
         session_id = None
         for line in (proc.stdout or "").splitlines():
@@ -443,230 +367,112 @@ def probe_route(home: Path, model: str, timeout: int = 180) -> dict:
         route_ok = bool(session_id and usage and not reasons)
         return {
             "ok": proc.returncode == 0 and last == PROBE_TEXT and route_ok,
-            "exit": proc.returncode, "lastMessage": last, "session": session_id,
+            "exit": proc.returncode,
             "expectedProvider": expected, "actualProvider": actual_provider,
             "expectedModel": served, "actualModel": actual_model,
             "status": usage.get("status") if usage else None,
             "routeVerified": route_ok, "failureReason": "; ".join(reasons) or None,
-            "stderr": (proc.stderr or "")[-500:],
         }
     finally:
         shutil.rmtree(temp, ignore_errors=True)
 
 
-def matching_lkg(home: Path, config_sha: str, catalog_sha: str | None) -> str | None:
-    for item in vault.find_lkg(home):
-        meta = item["manifest"]
-        if meta.get("configSha256") != config_sha:
-            continue
-        cat = meta.get("catalog") or {}
-        if catalog_sha and cat.get("sha256") != catalog_sha:
-            continue
-        return item["path"]
-    return None
-
-
-def ensure_lkg(home: Path, config_sha: str, catalog: Path) -> str:
-    catalog_sha = vault.sha256(catalog)
-    existing = matching_lkg(home, config_sha, catalog_sha)
-    if existing:
-        return existing
-    return vault.create_lkg(home)["path"]
+def ensure_lkg(home: Path, entries) -> str:
+    expected = {entry.path: entry.after_sha if entry.after is not None else entry.before_sha
+                for entry in entries}
+    return vault.create_lkg(home, expected=expected)["path"]
 
 
 def append_ledger(home: Path, record: dict) -> str:
-    path = home / "model-switch-ledger.jsonl"
+    path = txn.check_path(home / "model-switch-ledger.jsonl")
     with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+        fh.write(json.dumps(vault.report_value(record), ensure_ascii=False, sort_keys=True) + "\n")
     return str(path)
-
-
-def restore_after_failure(config: Path, before_config: bytes,
-                          before_catalogs: dict[Path, bytes | None],
-                          expected_config_sha: str | None,
-                          catalog_writes: list[dict]) -> dict:
-    """Restore pre-switch files and verify the result; never hide a failure."""
-    errors = []
-    target_config_sha = data_sha(before_config)
-    current = file_sha_opt(config)
-    config_result = {"path": str(config), "expectedSha256": target_config_sha,
-                     "foundSha256": current, "ok": False}
-    if current == target_config_sha:
-        config_result.update({"ok": True, "alreadyRestored": True})
-    elif expected_config_sha is None:
-        errors.append({"path": str(config), "kind": "concurrent-writer",
-                       "message": "config changed but this switch did not observe/write it; restore skipped",
-                       "foundSha256": current})
-        config_result["error"] = "unknown writer; restore skipped"
-    elif current != expected_config_sha:
-        errors.append({"path": str(config), "kind": "concurrent-writer",
-                       "message": "config changed by another writer; restore skipped",
-                       "expectedSha256": expected_config_sha, "foundSha256": current})
-        config_result["error"] = "concurrent writer; restore skipped"
-    else:
-        expected = expected_config_sha if expected_config_sha is not None else current
-        try:
-            write_checked(config, before_config, expected)
-            config_result.update({"ok": True, "restoredSha256": file_sha_opt(config)})
-        except Exception as exc:  # reported, not swallowed
-            errors.append({"path": str(config), "kind": type(exc).__name__,
-                           "message": str(exc)})
-            config_result["error"] = f"{type(exc).__name__}: {exc}"
-        if config_result.get("ok") and file_sha_opt(config) != target_config_sha:
-            errors.append({"path": str(config), "kind": "verification-failed",
-                           "message": "restored config hash does not match pre-switch bytes"})
-            config_result["ok"] = False
-            config_result["error"] = "restored hash mismatch"
-
-    writes = {entry.get("path"): entry for entry in catalog_writes}
-    catalog_results = []
-    for path, original in before_catalogs.items():
-        target_sha = data_sha(original)
-        current = file_sha_opt(path)
-        item = {"path": str(path), "expectedSha256": target_sha,
-                "foundSha256": current, "ok": False}
-        if current == target_sha:
-            item.update({"ok": True, "alreadyRestored": True})
-        else:
-            log = writes.get(str(path))
-            if log is None:
-                errors.append({"path": str(path), "kind": "concurrent-writer",
-                               "message": "catalog changed but was not written by this switch; restore skipped",
-                               "foundSha256": current})
-                item["error"] = "not written by this switch; restore skipped"
-            elif current != log.get("afterSha256"):
-                errors.append({"path": str(path), "kind": "concurrent-writer",
-                               "message": "catalog changed by another writer; restore skipped",
-                               "expectedSha256": log.get("afterSha256"),
-                               "foundSha256": current})
-                item["error"] = "concurrent writer; restore skipped"
-            else:
-                try:
-                    if original is None:
-                        path.unlink()
-                    else:
-                        write_checked(path, original, log.get("afterSha256"))
-                    if file_sha_opt(path) != target_sha:
-                        raise SwitchError("restored catalog hash mismatch")
-                    item.update({"ok": True, "restoredSha256": file_sha_opt(path)})
-                except Exception as exc:  # reported, not swallowed
-                    errors.append({"path": str(path), "kind": type(exc).__name__,
-                                   "message": str(exc)})
-                    item["error"] = f"{type(exc).__name__}: {exc}"
-        catalog_results.append(item)
-
-    ok = not errors and config_result.get("ok", False) and all(
-        item.get("ok", False) for item in catalog_results)
-    return {"ok": ok, "config": config_result, "catalogs": catalog_results,
-            "errors": errors}
 
 
 def perform_switch(home: Path, target: str, provider_mode: str = "auto", probe: bool = False,
                    dry_run: bool = False, runner=None, validator=None) -> dict:
     model = resolve_target(target)
+    if not re.fullmatch(r"[A-Za-z0-9._/-]+", model):
+        raise SwitchError("unsupported characters in target model")
     if provider_mode not in PROVIDER_MODES:
         raise SwitchError(f"provider mode must be one of {PROVIDER_MODES}")
     provider = "openai" if provider_mode in ("auto", "openai") else "magpie"
-    config = home / "config.toml"
-    if not config.is_file():
-        raise SwitchError("config.toml is missing")
-    before_sha = vault.sha256(config)
-
+    entries = switch_entries(home)
+    catalog, config = entries
+    before = tomllib.loads(config.before.decode("utf-8-sig"))
     if dry_run:
-        lines, _ = vault.read_lines(config)
         return {"ok": True, "dryRun": True, "target": model,
-                "currentModel": vault.get_value(lines, "model"),
-                "currentProvider": vault.get_value(lines, "model_provider") or "openai",
-                "plannedProvider": provider, "probe": probe,
-                "gatewayListening": gateway_listening()}
-
-    if not gateway_listening():
-        raise SwitchError("Magpie gateway is not listening on 127.0.0.1:3425; start Magpie first")
+                "currentModel": before.get("model"),
+                "currentProvider": before.get("model_provider", "openai"),
+                "plannedProvider": provider, "probe": False}
+    _, _, _, _, proposed = build_switch(home, entries, provider, model)
+    if provider == "openai":
+        gateway = proposed.get("openai_base_url")
+    else:
+        gateway = proposed["model_providers"][provider].get("base_url")
+    route = urlsplit(gateway or "")
+    if (route.scheme != "http" or route.hostname not in ("127.0.0.1", "localhost")
+            or route.username is not None or route.password is not None
+            or route.query or route.fragment or route.port is None):
+        raise SwitchError("configure the local Magpie HTTP gateway with an explicit port before switching")
+    if not gateway_listening(route.hostname, route.port):
+        raise SwitchError("configured local Magpie gateway is not listening")
 
     before_threads = thread_snapshot(home)
-    before_config = config.read_bytes()
-    lines, _ = vault.read_lines(config)
-    before_model = vault.get_value(lines, "model")
-    catalog_paths = {home / DEFAULT_CATALOG}
-    rel = vault.get_value(lines, "model_catalog_json")
-    if rel:
-        catalog_paths.add(vault.catalog_path(home, rel))
-    before_catalogs = {path: (path.read_bytes() if path.is_file() else None)
-                       for path in catalog_paths if path is not None}
-
-    record = {
-        "schemaVersion": 1, "tool": TOOL, "version": VERSION, "at": utcnow(),
-        "target": target, "model": model, "providerMode": provider_mode,
-        "configBeforeSha256": before_sha, "modelBefore": before_model,
-        "threadsBefore": (before_threads or {}).get("counts"),
-    }
-    catalog_writes: list[dict] = []
-    expected_config_sha = None
-
+    record = {"schemaVersion": 1, "tool": TOOL, "version": VERSION, "at": utcnow(),
+              "model": model, "providerMode": provider_mode,
+              "configBeforeSha256": config.before_sha}
+    normalized = None
     try:
-        try:
-            switch = (runner or run_magpie)(model)
-        finally:
-            observed = file_sha_opt(config)
-            if observed != before_sha:
-                expected_config_sha = observed
-        after_switch_sha = wait_config_stable(home)
-        expected_config_sha = after_switch_sha
-        normalized = normalize_config(home, provider, model, validator=validator,
-                                      expected_sha=after_switch_sha,
-                                      write_log=catalog_writes)
-        expected_config_sha = normalized["configSha256"]
-        config_sha = wait_config_stable(home)
-        post_lines, _ = vault.read_lines(config)
-        post_model = vault.get_value(post_lines, "model")
-        post_provider = vault.get_value(post_lines, "model_provider")
-        post_catalog = vault.get_value(post_lines, "model_catalog_json")
-        if (config_sha != expected_config_sha or post_model != model
-                or post_provider != provider or not post_catalog):
-            raise ConcurrentWriteError(
-                "config was rewritten after normalization; refusing to fight another writer")
-        after_threads = thread_snapshot(home)
-        catalog = Path(normalized["catalog"])
-        catalog_sha = vault.sha256(catalog)
-        migrations = thread_migrations(before_threads, after_threads)
-
-        probe_result = None
-        if probe:
-            probe_result = probe_route(home, model)
-            if not probe_result.get("ok"):
-                raise SwitchError(f"route probe failed: {json.dumps(probe_result, ensure_ascii=False)[:500]}")
-
-        lkg = ensure_lkg(home, config_sha, catalog)
+        if runner is not None:
+            runner(model)
+        for entry in entries:
+            entry.check()
+        normalized = normalize_config(home, provider, model, validator=validator, entries=entries)
+        probe_result = probe_route(home, model) if probe else None
+        if probe_result is not None and not probe_result["ok"]:
+            raise SwitchError("route probe failed")
+        lkg = ensure_lkg(home, entries)
+        for entry in entries:
+            entry.check()
         record.update({
-            "ok": True, "rollbackOk": True, "configAfterSha256": config_sha,
-            "modelAfter": normalized["model"], "providerAfter": normalized["provider"],
-            "magpieOutput": switch.get("output", "")[:300],
-            "changes": normalized["changes"], "configParse": normalized["parse"],
-            "catalog": {"path": str(catalog), "sha256": catalog_sha,
-                        "size": catalog.stat().st_size},
-            "threadsAfter": (after_threads or {}).get("counts"),
-            "threadMigrations": migrations, "lkg": lkg, "probe": probe_result,
-            "resumeNote": ("Provider mode 'magpie' changes the thread provider; Codex blocks "
-                           "resuming an openai-provider thread under magpie. Start a new session "
-                           "or use ContextKeeper handoff." if provider == "magpie" else None),
+            "ok": True, "configAfterSha256": config.after_sha,
+            "modelAfter": model, "providerAfter": provider, "changes": normalized["changes"],
+            "configParse": normalized["parse"], "catalogSha256": txn.sha_file(catalog.path),
+            "threadMigrations": thread_migrations(before_threads, thread_snapshot(home)),
+            "lkg": lkg, "probe": probe_result,
         })
         record["ledger"] = append_ledger(home, record)
         return record
     except Exception as exc:
-        # Attribute only files this switch observed/wrote; never clobber a later writer.
-        for entry in catalog_writes:
-            if entry.get("path") == str(config):
-                expected_config_sha = entry.get("afterSha256")
-        rollback = restore_after_failure(config, before_config, before_catalogs,
-                                         expected_config_sha, catalog_writes)
-        record.update({"ok": False, "rollbackOk": rollback["ok"],
-                       "error": f"{type(exc).__name__}: {exc}",
-                       "concurrentWriteSuspected": isinstance(exc, ConcurrentWriteError),
-                       "rollback": rollback})
-        if not rollback["ok"]:
-            record["rollbackErrors"] = rollback["errors"]
-        record["ledger"] = append_ledger(home, record)
+        if isinstance(exc, SwitchRecoveryError):
+            outcome = exc.outcome
+        elif normalized is not None:
+            outcome = vault.recover(entries, normalized["snapshot"], normalized["journal"],
+                                    vault._write_atomic)
+        else:
+            outcome = {"ok": True, "errors": [], "conflicts": []}
+        for entry in entries:
+            if entry.after is not None or entry.uncertain:
+                continue
+            try:
+                entry.check()
+            except (ValueError, OSError, RuntimeError) as conflict:
+                outcome["conflicts"].append({"path": entry.path.name, "reason": str(conflict)})
+                outcome["ok"] = False
+        errors = outcome.get("errors", []) + outcome.get("conflicts", [])
+        if outcome.get("journalError"):
+            errors.append({"reason": outcome["journalError"]})
+        record.update({"ok": False, "rollbackOk": outcome["ok"] and not errors,
+                       "error": str(exc), "concurrentWriteSuspected": bool(outcome.get("conflicts")),
+                       "rollback": outcome, "rollbackErrors": errors})
+        try:
+            record["ledger"] = append_ledger(home, record)
+        except (ValueError, OSError) as exc:
+            record["ledgerError"] = str(exc)
         return record
+
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="AgentCRKit guarded Codex model switch")
@@ -674,25 +480,29 @@ def main(argv=None) -> int:
     ap.add_argument("--home", default=str(Path.home() / ".codex"))
     ap.add_argument("--provider", choices=PROVIDER_MODES, default="auto")
     ap.add_argument("--probe", action="store_true", help="make one small real call and verify the route")
+    ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--yes", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--json-out", default=None)
     args = ap.parse_args(argv)
+    if args.apply and (args.dry_run or not args.yes):
+        ap.error("--apply requires --yes and cannot be combined with --dry-run")
+    if args.probe and not (args.apply and args.yes):
+        ap.error("--probe requires separate --probe opt-in together with --apply --yes")
+    home = Path(args.home).expanduser()
     try:
-        report = perform_switch(Path(args.home).expanduser(), args.target,
-                                provider_mode=args.provider, probe=args.probe,
-                                dry_run=args.dry_run)
-        code = 0 if report.get("ok") else 2
+        report = perform_switch(home, args.target, provider_mode=args.provider,
+                                probe=args.probe, dry_run=not args.apply)
     except Exception as exc:
-        report = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-        code = 2
-    if report.get("rollbackOk") is False:
-        errors = (report.get("rollback") or {}).get("errors", [])
-        print("ROLLBACK FAILED: " + json.dumps(errors, ensure_ascii=False), file=sys.stderr)
-    text = json.dumps(report, ensure_ascii=False, indent=2)
+        report = {"ok": False, "error": vault.redact(f"{type(exc).__name__}: {exc}")}
     if args.json_out:
-        Path(args.json_out).write_text(text, encoding="utf-8")
-    print(text[:6000])
-    return code
+        try:
+            vault.write_report(args.json_out, home,
+                               json.dumps(vault.report_value(report), ensure_ascii=False, indent=2))
+        except (ValueError, OSError) as exc:
+            report["reportWriteError"] = str(exc)
+    print(json.dumps(vault.report_value(report), ensure_ascii=False, indent=2))
+    return 0 if report.get("ok") and not report.get("reportWriteError") else 2
 
 
 if __name__ == "__main__":
