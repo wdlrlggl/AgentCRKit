@@ -1,0 +1,7 @@
+# Keep the release bytes identical on every platform. The Windows test host
+# runs with core.autocrlf=true, which would otherwise rewrite line endings in
+# the working tree and make the shipped hashes platform-dependent.
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
