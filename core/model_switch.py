@@ -290,11 +290,14 @@ def usage_timestamp(record: dict) -> float | None:
     return parsed.timestamp()
 
 
-def find_usage(session_id: str | None, since: float, timeout: float = 8.0) -> dict | None:
-    """Return a codex usage record for this exact session, created after ``since``.
+def find_usage(session_id: str | None, since: float, timeout: float = 8.0,
+               response_id: str | None = None) -> dict | None:
+    """Return the one codex usage record for this exact session, created after ``since``.
 
-    No session id means no reliable association: return None instead of guessing
-    from the tail of the log.
+    Magpie's live rows carry ``response_id`` and ``route_id``; they do not carry
+    a ``rid`` field. When ``response_id`` is given it must match exactly, and a
+    second candidate row makes the evidence ambiguous: return None instead of
+    guessing. No session id means no reliable association.
     """
     if not session_id:
         return None
@@ -304,20 +307,47 @@ def find_usage(session_id: str | None, since: float, timeout: float = 8.0) -> di
     path = data / "usage.jsonl"
     deadline = time.time() + timeout
     while True:
-        for record in reversed(_recent_usage_lines(path)):
+        matches = []
+        for record in _recent_usage_lines(path):
             if record.get("agent") != "codex" or record.get("session") != session_id:
                 continue
             stamp = usage_timestamp(record)
             if stamp is None or stamp < since:
                 continue
-            return record
+            if response_id is not None and record.get("response_id") != response_id:
+                continue
+            matches.append(record)
+        if len(matches) > 1:
+            return None
+        if matches:
+            return matches[0]
         if time.time() >= deadline:
             return None
         time.sleep(0.25)
 
 
+def served_matches(served: str | None, model: str) -> bool:
+    """Whether Magpie's ``served`` names exactly the requested route model.
+
+    Magpie records the vendor's model identity in ``served`` and the full route
+    slug, provider prefix included, in ``req``. For a provider-prefixed target
+    the only accepted ``served`` values are the full slug or that slug with
+    this model's own provider prefix removed. Nothing looser: no substring,
+    no suffix, no unrelated prefix and no cross-provider match.
+    """
+    if not isinstance(served, str) or not served or not model:
+        return False
+    if served == model:
+        return True
+    provider = provider_for_model(model)
+    if not provider or not model.startswith(provider + "/"):
+        return False
+    tail = model[len(provider) + 1:]
+    return bool(tail) and served == tail
+
+
 def probe_route(model: str, *, response_ok: bool | None = None,
-                session_id: str | None = None, request_id: str | None = None,
+                session_id: str | None = None, response_id: str | None = None,
                 started: float | None = None, usage: dict | None = None) -> dict:
     """Classify trusted gateway evidence from a bounded request, without sending one.
 
@@ -325,34 +355,60 @@ def probe_route(model: str, *, response_ok: bool | None = None,
     verified upstream request and cost limits. A future bounded transport
     must get request/session identifiers and the served model from trusted
     response metadata or a gateway-generated record, never model text.
+
+    Correlation is strict. A record must be a codex row for the same session,
+    created at or after the request start, with HTTP 200, and it must carry the
+    exact ``response_id`` the caller observed. The requested route must match
+    ``req`` exactly, the provider must match exactly, and ``served`` must name
+    the same model under :func:`served_matches`. A lone timestamp window is
+    never enough.
     """
     expected_provider = provider_for_model(model)
     report = {
         "ok": False, "requestedModel": model, "reportedModel": None,
         "expectedProvider": expected_provider, "reportedProvider": None,
         "gateway": "Magpie", "responseVerified": response_ok is True,
-        "routeVerified": False,
+        "routeVerified": False, "evidenceRecord": None,
     }
     if response_ok is None:
         return dict(report, status="BLOCKED", reason="No verified upstream request and cost limits")
     if not response_ok:
         return dict(report, status="FAILED", reason="Verified response was not successful")
     observed_at = usage_timestamp(usage) if usage else None
-    if (not session_id or not request_id or started is None or observed_at is None
+    if (not session_id or not response_id or started is None or observed_at is None
             or observed_at < started or usage.get("agent") != "codex"
-            or usage.get("session") != session_id or usage.get("rid") != request_id
+            or usage.get("session") != session_id
+            or usage.get("response_id") != response_id
             or usage.get("status") != 200):
         return dict(report, status="RESPONSE_VERIFIED_ROUTE_UNVERIFIED",
-                    reason="No successful gateway record matched the request and session")
-    # 'model' can identify the requested route. Only 'served' identifies the
-    # vendor-reported model. This release has no verified upstream aliases.
+                    reason="No successful gateway record matched the session and response id")
+    # 'req' is the requested route slug. 'served' is the vendor-reported model.
     provider = usage.get("provider")
     served = usage.get("served")
     report.update(reportedProvider=provider if isinstance(provider, str) else None,
-                  reportedModel=served if isinstance(served, str) else None)
-    if not expected_provider or provider != expected_provider or served != model:
+                  reportedModel=served if isinstance(served, str) else None,
+                  evidenceRecord={
+                      "responseId": response_id,
+                      "routeId": usage.get("route_id"),
+                      "session": session_id,
+                      "provider": provider,
+                      "requested": usage.get("req"),
+                      "served": served,
+                      "status": usage.get("status"),
+                      "inputTokens": usage.get("in"),
+                      "outputTokens": usage.get("out"),
+                      "cacheRead": usage.get("cache_read"),
+                      "reasoningTokens": usage.get("reasoning"),
+                  })
+    if usage.get("req") != model:
         return dict(report, status="RESPONSE_VERIFIED_ROUTE_UNVERIFIED",
-                    reason="Gateway provider or reported model did not exactly match the request")
+                    reason="Gateway requested route did not exactly match the test target")
+    if not expected_provider or provider != expected_provider:
+        return dict(report, status="RESPONSE_VERIFIED_ROUTE_UNVERIFIED",
+                    reason="Gateway provider did not exactly match the requested route")
+    if not served_matches(served, model):
+        return dict(report, status="RESPONSE_VERIFIED_ROUTE_UNVERIFIED",
+                    reason="Gateway served model did not exactly match the requested route")
     return dict(report, ok=True, status="REAL_MODEL_VERIFIED", routeVerified=True)
 
 

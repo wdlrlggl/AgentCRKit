@@ -80,31 +80,58 @@ class SwitchTests(unittest.TestCase):
 
     def test_probe_requires_exact_correlated_gateway_evidence(self):
         now = time.time()
-        row = {"agent": "codex", "session": "example-session", "rid": "example-request",
+        row = {"agent": "codex", "session": "example-session",
+               "response_id": "resp_example", "route_id": 1796650605304,
                "t": datetime.fromtimestamp(now, timezone.utc).isoformat(), "status": 200,
-               "provider": "codex", "model": GPT, "served": GPT}
+               "provider": "codex", "req": GPT, "served": "gpt-6.2-sol"}
 
         def verify(record, response_ok=True):
             return ms.probe_route(GPT, response_ok=response_ok, session_id="example-session",
-                                  request_id="example-request", started=now - 1, usage=record)
+                                  response_id="resp_example", started=now - 1, usage=record)
 
         positive = verify(row)
         self.assertTrue(positive["routeVerified"])
         self.assertEqual(positive["requestedModel"], GPT)
-        self.assertEqual(positive["reportedModel"], GPT)
+        self.assertEqual(positive["reportedModel"], "gpt-6.2-sol")
         self.assertEqual(positive["gateway"], "Magpie")
         self.assertEqual(verify(row, response_ok=False)["status"], "FAILED")
+        self.assertEqual(positive["evidenceRecord"]["routeId"], 1796650605304)
 
-        cases = ({"served": GPT + "-other"}, {"served": "prefix/" + GPT},
-                 {"served": "codex/gpt-6.2"}, {"served": "gpt-6.2-sol"}, {"served": None},
-                 {"provider": "commandcode"}, {"session": "another-session"}, {"rid": None},
-                 {"rid": "another-request"}, {"status": 429}, {"t": "2000-01-01T00:00:00Z"})
+        cases = ({"served": "gpt-6.2-sol-other"}, {"served": "prefix/gpt-6.2-sol"},
+                 {"served": "codex/gpt-6.2"}, {"served": "gpt-6.2"}, {"served": None},
+                 {"provider": "commandcode"}, {"session": "another-session"},
+                 {"response_id": None}, {"response_id": "resp_other"},
+                 {"req": "codex/gpt-6.2"}, {"status": 429}, {"t": "2000-01-01T00:00:00Z"})
         for override in cases:
             with self.subTest(override=override):
                 result = verify(dict(row, **override))
                 self.assertTrue(result["responseVerified"])
                 self.assertFalse(result["routeVerified"])
                 self.assertEqual(result["status"], "RESPONSE_VERIFIED_ROUTE_UNVERIFIED")
+
+    def test_full_slug_and_provider_stripped_served_are_both_exact(self):
+        now = time.time()
+        row = {"agent": "codex", "session": "s-1", "response_id": "resp_1", "route_id": 1,
+               "t": datetime.fromtimestamp(now, timezone.utc).isoformat(), "status": 200,
+               "provider": "commandcode", "req": DS, "served": "deepseek/deepseek-v4.1-flash-fast"}
+        result = ms.probe_route(DS, response_ok=True, session_id="s-1",
+                                response_id="resp_1", started=now - 1, usage=row)
+        self.assertTrue(result["routeVerified"], result)
+        self.assertEqual(result["reportedModel"], "deepseek/deepseek-v4.1-flash-fast")
+        self.assertTrue(ms.served_matches(DS, DS))
+        self.assertFalse(ms.served_matches(DS, GPT))
+
+    def test_served_matching_never_crosses_provider_or_uses_substrings(self):
+        self.assertTrue(ms.served_matches("gpt-6.2-sol", GPT))
+        self.assertTrue(ms.served_matches(GPT, GPT))
+        for bad in ("gpt-6.2", "gpt-6.2-sol-extra", "x/gpt-6.2-sol", "gpt", "", None, "GPT-6.2-SOL"):
+            with self.subTest(bad=bad):
+                self.assertFalse(ms.served_matches(bad, GPT))
+        # A provider prefix in served is only accepted when it is the full slug.
+        self.assertFalse(ms.served_matches("commandcode/gpt-6.2-sol", GPT))
+        # DeepSeek has an inner slash; stripping the provider must keep it intact.
+        self.assertTrue(ms.served_matches("deepseek/deepseek-v4.1-flash-fast", DS))
+        self.assertFalse(ms.served_matches("deepseek-v4.1-flash-fast", DS))
 
     def test_authorized_probe_without_hard_budget_blocks_before_apply(self):
         self.write_config()
@@ -211,9 +238,12 @@ class SwitchTests(unittest.TestCase):
         old = datetime.fromtimestamp(now - 30, timezone.utc).isoformat()
         fresh = datetime.fromtimestamp(now + 1, timezone.utc).isoformat()
         records = [
-            {"t": old, "agent": "codex", "session": "s1", "provider": "codex", "status": 200},
-            {"t": old, "agent": "codex", "session": "s2", "provider": "codex", "status": 200},
-            {"t": fresh, "agent": "codex", "session": "s1", "provider": "commandcode", "status": 200},
+            {"t": old, "agent": "codex", "session": "s1", "response_id": "resp_old",
+             "provider": "codex", "status": 200},
+            {"t": old, "agent": "codex", "session": "s2", "response_id": "resp_s2",
+             "provider": "codex", "status": 200},
+            {"t": fresh, "agent": "codex", "session": "s1", "response_id": "resp_new",
+             "provider": "commandcode", "status": 200},
         ]
         (data / "usage.jsonl").write_text(
             "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
@@ -224,6 +254,62 @@ class SwitchTests(unittest.TestCase):
             self.assertIsNone(ms.find_usage("s1", now + 10, timeout=0.05))
             self.assertIsNone(ms.find_usage(None, now - 100, timeout=0.05))
             self.assertIsNone(ms.find_usage("other", now, timeout=0.05))
+            exact = ms.find_usage("s1", now, timeout=0.05, response_id="resp_new")
+            self.assertEqual(exact["response_id"], "resp_new")
+            self.assertIsNone(ms.find_usage("s1", now, timeout=0.05, response_id="resp_old"))
+
+    def test_find_usage_refuses_ambiguous_session_evidence(self):
+        data = self.tmp / "magpie"
+        data.mkdir()
+        now = time.time()
+        fresh = datetime.fromtimestamp(now + 1, timezone.utc).isoformat()
+        records = [
+            {"t": fresh, "agent": "codex", "session": "s1", "response_id": "resp_a",
+             "provider": "codex", "req": GPT, "served": "gpt-6.2-sol", "status": 200},
+            {"t": fresh, "agent": "codex", "session": "s1", "response_id": "resp_b",
+             "provider": "codex", "req": GPT, "served": "gpt-6.2-sol", "status": 200},
+        ]
+        (data / "usage.jsonl").write_text(
+            "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+        with mock.patch.object(ms, "magpie_data_dir", return_value=data):
+            self.assertIsNone(ms.find_usage("s1", now, timeout=0.05))
+            self.assertEqual(ms.find_usage("s1", now, timeout=0.05,
+                                           response_id="resp_b")["response_id"], "resp_b")
+
+    def test_record_from_another_client_or_older_run_is_rejected(self):
+        now = time.time()
+        base = {"agent": "codex", "session": "s1", "response_id": "resp_1", "route_id": 9,
+                "t": datetime.fromtimestamp(now, timezone.utc).isoformat(), "status": 200,
+                "provider": "codex", "req": GPT, "served": "gpt-6.2-sol"}
+        # Another client (different agent) writing the same session id.
+        other = dict(base, agent="claude")
+        result = ms.probe_route(GPT, response_ok=True, session_id="s1",
+                                response_id="resp_1", started=now - 1, usage=other)
+        self.assertFalse(result["routeVerified"])
+        # A historical row created before this request started.
+        old = dict(base, t=datetime.fromtimestamp(now - 600, timezone.utc).isoformat())
+        result = ms.probe_route(GPT, response_ok=True, session_id="s1",
+                                response_id="resp_1", started=now - 1, usage=old)
+        self.assertFalse(result["routeVerified"])
+        self.assertEqual(result["status"], "RESPONSE_VERIFIED_ROUTE_UNVERIFIED")
+
+    def test_idempotent_preview_reports_no_changes(self):
+        self.write_config(model=GPT, provider=True)
+        current = (self.home / "config.toml").read_text(encoding="utf-8")
+        current = current.replace('model_provider = "openai"', 'model_provider = "magpie"')
+        current += '\n[model_providers.magpie.capabilities]\nremote_compaction = "unsupported"\n'
+        (self.home / "config.toml").write_text(current, encoding="utf-8")
+        catalog = self.home / ms.txn.CATALOG_NAME
+        catalog.write_text(json.dumps({"models": [{"slug": GPT}, {"slug": DS}]}),
+                           encoding="utf-8")
+        baseline = {path.name: path.read_bytes() for path in self.home.iterdir()}
+        with mock.patch.object(ms, "gateway_listening", return_value=True):
+            result = ms.perform_switch(self.home, "gpt", provider_mode="magpie",
+                                       dry_run=True, validator=valid)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["changes"], [])
+        self.assertTrue(result["readyToApplyLocally"])
+        self.assertEqual(baseline, {path.name: path.read_bytes() for path in self.home.iterdir()})
 
     def test_write_checked_rejects_concurrent_change(self):
         path = self.home / "config.toml"
