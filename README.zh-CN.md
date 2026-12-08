@@ -4,7 +4,15 @@
 
 *Protect. Repair. Recover.*
 
-AgentCRKit 是面向 Windows 的本地 Codex 配置诊断、备份、修复和回滚工具，也可为已配置的本地网关选择模型。当前版本为 `v0.1.0-rc.1`，采用 MIT 许可证。Phase 0.12 已完成本地与 Windows 产品验收，真实 GPT／DeepSeek 路由验证因预算控制无法证明而阻断，仍待进一步验证及人工审批。
+AgentCRKit 是面向 Windows 的本地 Codex 配置诊断、备份、修复和回滚工具，也可为已配置的本地网关选择模型。当前版本为 `v0.1.0-rc.1`，采用 MIT 许可证。本地与 Windows 产品验收已完成；真实模型证据见下文，仍待人工审批。
+
+本候选的真实模型证据：
+
+- 一次真实 GPT 响应已与网关 `response_id` 精确关联，provider 为 `codex`，served 模型符合预期。该请求来自已披露的预检误操作，因此正式的 GPT 基线（R1）**未执行**。
+- DeepSeek（R2）已通过文档所述的 `SwitchModel` 路径完成端到端验收：预览、显式 Apply、Codex 本地解析、一次真实响应，以及与 provider `commandcode` 的精确网关关联。
+- 未执行反向 GPT 调用。只对这两个精确目标有证据，不对其他 GPT、DeepSeek 或第三方模型、别名及 `auto/*` 路由组作任何兼容声明。自动付费 `-Probe` 仍为 `BLOCKED`。
+
+仍未验证：网关 served 字段之外的供应商内部模型身份、硬费用上限、256K/1M 上下文、OMP 交互式 TUI、PowerShell 7、桌面自动化及真实历史迁移。
 
 本项目由 [Dingling Wu](https://github.com/wdlrlggl) 维护，与 OpenAI、Magpie、OMP 及其他产品厂商无隶属关系。
 
@@ -44,6 +52,19 @@ Catalog 支持 `magpie-desktop-models.json` 和同一文件在当前 Codex home 
 
 - `SwitchModel.ps1 -Target gpt` 默认预览。加上 `-Apply -Yes` 后用已配置的本地网关修改 Codex 配置，并检查 Catalog 中的精确目标。由 AgentCRKit 写入预定配置，不调用会自行改写配置的 Magpie CLI。当前 `-Probe` 因缺少可核实的上游请求和费用上限，在应用配置或发出请求前返回 `BLOCKED`。
 模型预览会核对精确 Catalog slug、Codex 本地解析与网关 TCP 连通性。查看 `readyToApplyLocally` 判断本地条件，未验收到真实上游响应时，配置切换的 `upstreamRouteStatus` 为 `NOT_VERIFIED`。仅在授权后使用 `-Apply -Yes` 写入。
+
+`SwitchModel` 返回的 `lkg` 是切换**之后**生成的快照，不能用作本次切换的撤销点。若要能够撤销，请先创建已验证备份，再回滚到该备份：
+
+```powershell
+# 切换前：为当前可用配置创建一个已验证快照
+.\CodexConfigVault.ps1 -CreateLkg
+
+# 切换后如需还原，使用上面打印的 LKG 目录
+.\SwitchModel.ps1 -Target deepseek -Apply -Yes
+.\CodexConfigVault.ps1 -Rollback "<上面打印的 LKG 目录>" -Yes
+```
+
+`CodexConfigVault.ps1 -Rollback` 只接受已验证的 LKG 目录。`FAULT_STATE` 是内部事务快照，没有对应的回滚命令，请勿传给 `-Rollback`。
 - ContextKeeper 默认不会执行项目存储的 Shell 命令。先审查项目和命令，再显式传入 `--run-tests`。使用 `--no-require-tests` 可只检查事实、哈希和阶段。
 - SessionMigrator 要求在 Codex home 之外使用空输出目录。它在本地生成交接内容，使用模式匹配脱敏。对外分享前逐一人工复核。
 

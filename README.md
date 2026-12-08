@@ -27,10 +27,25 @@ for test counts, fault injection, and host limits.
 
 Historical evidence includes three protected Codex runs, one non-interactive OMP
 run and a single long-context rollout. A real local Magpie process passed its
-loopback health check. Upstream model responses and routing, 256K/1M context,
-OMP interactive TUI, PowerShell 7, desktop automation, and real history migration
-remain unverified. Private Skills,
-vendor binaries and the experimental Lab are outside this release.
+loopback health check.
+
+Model evidence for this candidate:
+
+- One real GPT response was correlated to an exact gateway `response_id`, with
+  provider `codex` and the expected served model. That request came from a
+  disclosed preflight mistake, so the formal GPT baseline run (R1) was **not**
+  executed.
+- The DeepSeek run (R2) passed end to end through the documented `SwitchModel`
+  path: preview, explicit apply, local Codex parse, one real response, and exact
+  gateway correlation with provider `commandcode`.
+- No reverse GPT call was made. Only these two exact targets are evidenced; no
+  claim is made for other GPT, DeepSeek or third-party models, aliases, or `auto/*`
+  route groups. The automatic paid `-Probe` remains `BLOCKED`.
+
+Still unverified: vendor-side internal model identity beyond the gateway's served
+field, hard cost bounds, 256K/1M context, OMP interactive TUI, PowerShell 7,
+desktop automation, and real history migration. Private Skills, vendor binaries
+and the experimental Lab are outside this release.
 
 ## Why it exists
 
@@ -220,6 +235,23 @@ gateway TCP connection without modifying the target files. Check
 `upstreamRouteStatus: NOT_VERIFIED`. The current `-Probe` entry returns
 `BLOCKED` before applying or sending a request because actual upstream request
 and cost bounds have yet to be verified.
+
+The `lkg` value that ModelSwitch returns is a **snapshot taken after** the switch,
+so it is not an undo point for that switch. To be able to undo a switch, create a
+verified backup first and roll back to that one:
+
+```powershell
+# Before switching: one verified snapshot of the current, working config.
+.\CodexConfigVault.ps1 -CreateLkg
+
+# Switch, then revert with the LKG directory printed above.
+.\SwitchModel.ps1 -Target deepseek -Apply -Yes
+.\CodexConfigVault.ps1 -Rollback "<printed-lkg-folder>" -Yes
+```
+
+`CodexConfigVault.ps1 -Rollback` accepts a verified LKG directory only. The
+`FAULT_STATE` snapshot is internal transaction state and has no rollback command;
+do not pass it to `-Rollback`.
 
 ## Backup and recovery
 

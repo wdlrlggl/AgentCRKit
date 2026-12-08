@@ -6,6 +6,24 @@ Initial public release candidate under the AgentCRKit name. Functionality is
 carried over from the project's earlier RC1.1 / RC1.2 line and re-verified in
 this repository.
 
+### Phase 0.13.1 route evidence and model acceptance
+
+- Correlate gateway evidence on `response_id`, provider, requested route and
+  served identity. Live Magpie rows carry `response_id`, not `rid`, and report
+  `served` without the provider prefix; the validator now matches both real
+  forms exactly and rejects ambiguous, historical or cross-client rows.
+- Accept `served` only as the full slug or that slug with this model's own
+  provider prefix removed. No substring, alias or cross-provider matching.
+- Record one real GPT response correlated to an exact `response_id`. It came from
+  a disclosed preflight mistake, so formal R1 was **not** executed.
+- Pass DeepSeek R2 end to end through `SwitchModel`: preview, explicit apply,
+  local Codex parse, one real response, exact `commandcode` correlation.
+- No reverse GPT call was made. The paid `-Probe` remains `BLOCKED` and no hard
+  cost cap is verified.
+- Clarify that `SwitchModel` returns `lkg` as a post-switch snapshot, and document
+  the pre-switch `CodexConfigVault -CreateLkg` then `-Rollback` recovery flow.
+- Add `.gitattributes` so release bytes stay LF and hashes are reproducible.
+
 ### Phase 0.12 route qualification
 
 - Compare exact reported model and provider identities in correlated gateway evidence.
@@ -13,7 +31,8 @@ this repository.
 - Block the paid Probe entry before configuration writes or network calls while
   verified upstream request and cost bounds are unavailable.
 - Verified local model configuration workflows and the real Magpie health check.
-  GPT and DeepSeek upstream responses remain unverified.
+  At the time of this phase, GPT and DeepSeek upstream responses were unverified;
+  Phase 0.13.1 above records the later evidence.
 
 ### Phase 0.11 product acceptance
 
